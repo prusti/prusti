@@ -76,6 +76,7 @@ impl<'tcx> RustTyDecomposition<'tcx> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::None,
             user_level: false,
+            construct_deep_snapshot: false,
         };
         let specifics = TySpecifics::Param(RustParamData::Generic);
         TyData::<RustTyDatas>::new(data, specifics).alloc()
@@ -276,6 +277,7 @@ pub struct RustTyData<'tcx> {
     /// rustc or the encoding adds, which the simplifier may fold away (see
     /// `add_user_adt`).
     pub user_level: bool,
+    pub construct_deep_snapshot: bool,
 }
 
 /// Which of the sizedness traits (`Sized`, `MetaSized`, `PointeeSized`) the
@@ -440,8 +442,23 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
                 ty::TyKind::Array(..) | ty::TyKind::Slice(_) => true,
                 _ => false,
             },
+            construct_deep_snapshot: Self::construct_deep_snapshot(ty),
         };
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)
+    }
+
+    fn construct_deep_snapshot(ty: ty::Ty<'tcx>) -> bool {
+        match ty.kind() {
+            ty::TyKind::Ref(_, _, ty::Mutability::Mut) => true,
+            ty::TyKind::Adt(adt, _) => vir::with_vcx(|vcx| {
+                vcx.tcx()
+                    .generics_of(adt.did())
+                    .own_params
+                    .iter()
+                    .any(|param| matches!(param.kind, ty::GenericParamDefKind::Lifetime))
+            }),
+            _ => false,
+        }
     }
 
     fn from_prim_ty(ty: ty::Ty<'tcx>) -> RustTyDecomposition<'tcx> {
@@ -454,6 +471,7 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::from_ty(ty),
             user_level: false,
+            construct_deep_snapshot: false,
         };
         let specifics = TySpecifics::from_prim_ty(ty);
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)

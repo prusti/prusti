@@ -213,7 +213,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                             vir::TYPE_BOOL,
                             Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
                                 let addr = ref_domain.deref_access(self_expr.downcast_ty());
-                                let referent = inner_impure.ref_to_snap(addr);
+                                let referent = inner_impure.ref_to_shallow_snap(addr);
                                 vcx.mk_eq_expr(
                                     referent,
                                     vcx.mk_labelled_old_expr(referent, Some(label)),
@@ -235,8 +235,11 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         let inner_indirect =
                             deps.require_dep::<IndirectPredicatesEnc>(new_projection)?;
                         let referent_snap = move |self_expr: ExprInput<'vir>| {
+                            // Only addresses are read, which the shallow
+                            // snapshot has without the permission behind the
+                            // reference.
                             let inner_snap = inner_impure
-                                .ref_to_snap(ref_domain.deref_access(self_expr.downcast_ty()));
+                                .ref_to_shallow_snap(ref_domain.deref_access(self_expr.downcast_ty()));
                             ref_domain.cast_to_caller_ctx(inner_snap.downcast_ty())
                         };
                         predicates.extend(inner_indirect.predicates.into_iter().map(|inner| {
