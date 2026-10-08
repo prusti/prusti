@@ -102,7 +102,7 @@ impl<'vir: 'a, 'a, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
             // The pins and the indirect predicates are about the predicate the invariant
             // holds, not about a snapshot assembled from the place's parts, which
             // `encode_place_with_snap` may return.
-            let snap = ty_out.ref_to_snap(place_res.expr.expect_predicate());
+            let snap = ty_out.ref_to_shallow_snap(place_res.expr.expect_predicate());
             if capability.is_read() {
                 inv.push(unchanged(snap));
             }

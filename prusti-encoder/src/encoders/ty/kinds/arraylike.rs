@@ -22,7 +22,7 @@ pub(crate) fn ty_pure<'vir>(
     let usize_ty = builder.vcx.tcx().types.usize;
     let usize_enc =
         deps.require_dep::<TyPureEnc>(RustTyDecomposition::from_prim_ty(usize_ty).ty)?;
-    let usize_snap = usize_enc.snapshot.downcast_ty();
+    let usize_snap = usize_enc.shallow_snapshot.downcast_ty();
     let index_access =
         builder.function("index", (builder.self_type(), usize_snap), vir::TYPE_PSNAP);
     let args = (vir::TYPE_REF, usize_snap, builder.params.ty_args());
@@ -68,7 +68,7 @@ pub(crate) fn ty_impure<'vir>(
     let usize_ty = builder.vcx.tcx().types.usize;
     let usize_snap = deps
         .require_ref::<TyPureEnc>(RustTyDecomposition::from_prim_ty(usize_ty).ty)?
-        .snapshot
+        .shallow_snapshot
         .downcast_ty();
     let index_decl = builder.vcx.mk_local_decl("index", usize_snap);
     let index = builder.vcx.mk_local_ex(index_decl);
@@ -102,7 +102,7 @@ pub(crate) fn ty_impure<'vir>(
             builder.params.ty_args(),
             builder.params.const_args(),
         ),
-        task_key.1.snapshot.downcast_ty(),
+        task_key.1.deep_snapshot.downcast_ty(),
         (
             ref_self_decl,
             index_decl,
@@ -120,11 +120,11 @@ pub(crate) fn ty_impure<'vir>(
     let element_ty_out = deps.require_dep::<TyUseImpureEnc>(element_ty)?;
     let element_pred = element_ty_out.ref_to_pred(builder.vcx, index_ref, None);
 
-    let array_snap = vir::expr! { [builder.ref_to_snap](ref_self, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]]) }.downcast_ty();
+    let array_snap = vir::expr! { [builder.ref_to_deep_snap](ref_self, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]]) }.downcast_ty();
     let array_index = data.1.index_access.call()(array_snap, index);
     let old_element = builder
         .vcx
-        .mk_old_expr(element_ty_out.ref_to_snap(index_ref).downcast_ty());
+        .mk_old_expr(element_ty_out.ref_to_deep_snap(index_ref).downcast_ty());
     let frame = vir::expr! { [index_frame](ref_self, index, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]]) };
     let method_fold = builder
         .inner
@@ -189,7 +189,7 @@ pub(crate) fn ty_impure<'vir>(
                 element_pred,
                 vir::expr! { [index_predicate](ref_self, index, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]]) },
                 vir::expr! {
-                    ([element_ty_out.ref_to_snap(index_ref)])
+                    ([element_ty_out.ref_to_deep_snap(index_ref)])
                     == ([builder.vcx.mk_old_expr(array_index).upcast_ty()])
                 },
                 vir::expr! {
