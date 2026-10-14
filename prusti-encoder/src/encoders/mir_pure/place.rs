@@ -60,9 +60,10 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                                 .require_dep::<crate::encoders::TyUseImpureEnc>(inner_ty_task)?;
                             caster.cast_to_caller_ctx(inner_ty.ref_to_deep_snap(ref_expr))
                         } else {
-                            // Elsewhere snapshots are deep, so the value behind
-                            // the mutable reference is part of the snapshot.
-                            // (Reading the heap would not work in axioms.)
+                            // Elsewhere the snapshot is deep (see
+                            // `encode_projection`), so the value behind the
+                            // mutable reference is part of it. (Reading the
+                            // heap would not work in axioms.)
                             e_ty.value_access(snap)
                         };
                         EncodedPlace::new(val_expr, Some(ref_expr)).with_metadata(metadata)
@@ -184,7 +185,11 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             // in a mode starts at the expression the body's inputs supply for
             // the local rather than at the variable the body binds to it.
             self.uses.read(local, 0);
-            self.input(local)?
+            if modes.contains(Modes::OLD) {
+                self.old_input(local)?
+            } else {
+                self.input(local)?
+            }
         };
         let local_ty = mir::PlaceTy::from_ty(self.body.local_decls[local].ty);
         self.encode_projection(
@@ -210,7 +215,34 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     ) -> EncodeResult<'vir, EncodedPlace<'vir>, MirPureEnc> {
         let mut place_ty = base_ty;
         let mut encoded_place = base;
+        // Outside of an impure context, the value behind a mutable reference
+        // is read out of the reference's snapshot. Only a deep snapshot holds
+        // it, i.e. one whose enclosing places' types all construct deep
+        // snapshots (in a tuple, for example, the reference's snapshot is
+        // shallow).
+        let context = self.context;
+        let constructs_deep_snapshot = move |ty| {
+            RustTyDecomposition::from_ty(ty, context)
+                .ty
+                .construct_deep_snapshot
+        };
+        let mut deep = constructs_deep_snapshot(place_ty.ty);
         for &elem in projection {
+            if self.check_mut_derefs
+                && !deep
+                && matches!(elem, mir::ProjectionElem::Deref)
+                && matches!(place_ty.ty.kind(), TyKind::Ref(.., ty::Mutability::Mut))
+            {
+                return Err(EncodeFullError::unsupported(
+                    format!(
+                        "dereference of the mutable reference `{}` in pure code, unless it is \
+                         in an argument or the result outside of shared references, tuples, \
+                         and other types without lifetime parameters",
+                        place_ty.ty
+                    ),
+                    vec![self.current_span()],
+                ));
+            }
             // The snapshots of the arguments and the result are pinned to a
             // state, so the only read of the heap is the dereference of a
             // mutable reference in an impure context; only that is wrapped.
@@ -219,6 +251,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                 && matches!(place_ty.ty.kind(), TyKind::Ref(.., ty::Mutability::Mut));
             encoded_place = self.encode_place_element(curr_ver, place_ty, elem, encoded_place)?;
             place_ty = place_ty.projection_ty(self.vcx.tcx(), elem);
+            deep &= constructs_deep_snapshot(place_ty.ty);
             if heap_read && modes.contains(Modes::OLD) {
                 // An `old` around a pinned snapshot would be a no-op, but would
                 // break the match with the callee's wand at a call site, where

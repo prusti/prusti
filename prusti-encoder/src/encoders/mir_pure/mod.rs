@@ -71,12 +71,12 @@ type Captures<'vir> = &'vir IndexSlice<abi::FieldIdx, FxHashMap<Modes, EncodedPl
 /// What an encoded body is instantiated with (see
 /// `MirPureEncOutput::reify_at`).
 #[derive(Clone, Copy)]
-struct ExprInput<'vir> {
+pub(crate) struct ExprInput<'vir> {
     /// The body being instantiated; the encoded body checks that it is its
     /// own.
     def_id: DefId,
     /// The values of the body's inputs.
-    inputs: Inputs<'vir>,
+    pub(crate) inputs: Inputs<'vir>,
     /// The state `old` refers to.
     old: vir::OldLabel<'vir>,
     /// For a spec closure, the values of its captures, which are expressions
@@ -157,6 +157,22 @@ pub struct MirPureEncOutput<'vir> {
 }
 
 impl<'vir> MirPureEncOutput<'vir> {
+    /// An expression over the inputs `inputs` that is not the encoding of a
+    /// body, standing for the body `def_id` (e.g. the abstract pledge of a
+    /// trait function, see `trait_fn::trait_pledge`).
+    pub(crate) fn from_expr(
+        def_id: DefId,
+        inputs: Vec<mir::Local>,
+        expr: vir::ExprGenSnap<'vir, ExprInput<'vir>, vir::ExprKind<'vir>>,
+    ) -> Self {
+        Self {
+            inputs,
+            def_id,
+            expr,
+            captures: IndexVec::new(),
+        }
+    }
+
     /// The encoded body for the given values of its inputs, with `old`
     /// referring to the pre-state of the method.
     pub fn reify(&self, inputs: Inputs<'vir>) -> vir::ExprSnap<'vir> {
@@ -250,6 +266,8 @@ struct BodySetup {
     /// The item whose generic parameters the body's types are expressed in.
     context_def_id: DefId,
     impure_context: bool,
+    /// See `Enc::check_mut_derefs`.
+    check_mut_derefs: bool,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
@@ -298,6 +316,10 @@ impl PureKind {
             impure_context: matches!(
                 self,
                 PureKind::Spec { impure: true, .. } | PureKind::SpecBlock(..)
+            ),
+            check_mut_derefs: matches!(
+                self,
+                PureKind::Spec { impure: false, .. } | PureKind::Pure | PureKind::Constant(_)
             ),
             captures: matches!(self, PureKind::Closure { .. } | PureKind::Trigger { .. }).then(
                 || {
@@ -461,6 +483,11 @@ struct Enc<'vir: 'enc, 'enc> {
     /// block in one, whose heap holds the values behind `&mut` arguments: only
     /// there can a dereference of one read the value, through its predicate.
     impure_context: bool,
+    /// Whether a dereferenced mutable reference may have a shallow snapshot,
+    /// which holds no value for its referent (see `encode_projection`). Not
+    /// in an impure context, which reads the referent from the heap, nor in
+    /// a spec closure, whose snapshots are those of the enclosing body.
+    check_mut_derefs: bool,
     /// For a spec closure, the modes its body reads each capture in (see
     /// [`MirPureEncOutput::captures`]); `None` for other bodies.
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
@@ -562,6 +589,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         let BodySetup {
             context_def_id,
             impure_context,
+            check_mut_derefs,
             captures,
             trigger,
         } = setup;
@@ -580,6 +608,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             phi_ctr: 0,
             modes: Modes::empty(),
             impure_context,
+            check_mut_derefs,
             captures,
             trigger,
         }
@@ -606,6 +635,23 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             vir::vir_format!(self.vcx, "input {local:?}"),
             self.get_ty_for_local(local)?,
             Box::new(move |_vcx, lctx: ExprInput<'vir>| lctx.inputs[&local].kind),
+        ))
+    }
+
+    /// The value that the body's inputs supply for `local` inside `old`: a
+    /// specification over two states reads the argument's pre-state
+    /// snapshot (see `pre_state_key`), any other body the value of `input`.
+    fn old_input(&mut self, local: mir::Local) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
+        let pre_state_key = crate::encoders::pure::spec::pre_state_key(local);
+        Ok(self.vcx.mk_lazy_expr(
+            vir::vir_format!(self.vcx, "old input {local:?}"),
+            self.get_ty_for_local(local)?,
+            Box::new(move |_vcx, lctx: ExprInput<'vir>| {
+                lctx.inputs
+                    .get(&pre_state_key)
+                    .unwrap_or(&lctx.inputs[&local])
+                    .kind
+            }),
         ))
     }
 }
