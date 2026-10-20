@@ -238,8 +238,9 @@ impl TaskEncoder for IndirectPredicatesEnc {
                             // Only addresses are read, which the shallow
                             // snapshot has without the permission behind the
                             // reference.
-                            let inner_snap = inner_impure
-                                .ref_to_shallow_snap(ref_domain.deref_access(self_expr.downcast_ty()));
+                            let inner_snap = inner_impure.ref_to_shallow_snap(
+                                ref_domain.deref_access(self_expr.downcast_ty()),
+                            );
                             ref_domain.cast_to_caller_ctx(inner_snap.downcast_ty())
                         };
                         predicates.extend(inner_indirect.predicates.into_iter().map(|inner| {
