@@ -294,6 +294,12 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                     .iter()
                     .map(|arg| self.encode_operand_snap(&arg.node, curr_ver))
                     .collect::<Result<Vec<_>, _>>()?;
+                if let Some(idx) = pure_func.shallow_arg(&snap_args) {
+                    return Err(EncodeFullError::unsupported(
+                        shallow_arg_message(&args[idx].node, self.body),
+                        vec![args[idx].span],
+                    ));
+                }
                 Ok(pure_func.call_pure(snap_args))
             }
             None => Err(EncodeFullError::incorrect(
@@ -362,4 +368,14 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             Ok(())
         })
     }
+}
+
+/// The error for passing `arg` to a pure function that takes its deep
+/// snapshot, which it does not have (see `FunctionCallEncOutput::shallow_arg`).
+fn shallow_arg_message<'vir>(arg: &mir::Operand<'vir>, body: &mir::Body<'vir>) -> String {
+    let ty = vir::with_vcx(|vcx| arg.ty(body, vcx.tcx()));
+    format!(
+        "passing `{ty}` to a pure function from a place that does not hold the values behind its \
+         mutable references (e.g. a tuple, a field of generic type or another reference)"
+    )
 }

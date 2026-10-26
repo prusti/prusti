@@ -266,8 +266,6 @@ struct BodySetup {
     /// The item whose generic parameters the body's types are expressed in.
     context_def_id: DefId,
     impure_context: bool,
-    /// See `Enc::check_mut_derefs`.
-    check_mut_derefs: bool,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
@@ -316,10 +314,6 @@ impl PureKind {
             impure_context: matches!(
                 self,
                 PureKind::Spec { impure: true, .. } | PureKind::SpecBlock(..)
-            ),
-            check_mut_derefs: matches!(
-                self,
-                PureKind::Spec { impure: false, .. } | PureKind::Pure | PureKind::Constant(_)
             ),
             captures: matches!(self, PureKind::Closure { .. } | PureKind::Trigger { .. }).then(
                 || {
@@ -483,11 +477,6 @@ struct Enc<'vir: 'enc, 'enc> {
     /// block in one, whose heap holds the values behind `&mut` arguments: only
     /// there can a dereference of one read the value, through its predicate.
     impure_context: bool,
-    /// Whether a dereferenced mutable reference may have a shallow snapshot,
-    /// which holds no value for its referent (see `encode_projection`). Not
-    /// in an impure context, which reads the referent from the heap, nor in
-    /// a spec closure, whose snapshots are those of the enclosing body.
-    check_mut_derefs: bool,
     /// For a spec closure, the modes its body reads each capture in (see
     /// [`MirPureEncOutput::captures`]); `None` for other bodies.
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
@@ -589,7 +578,6 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         let BodySetup {
             context_def_id,
             impure_context,
-            check_mut_derefs,
             captures,
             trigger,
         } = setup;
@@ -608,7 +596,6 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             phi_ctr: 0,
             modes: Modes::empty(),
             impure_context,
-            check_mut_derefs,
             captures,
             trigger,
         }
