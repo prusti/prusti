@@ -310,11 +310,11 @@ impl<'vir> WandEncOutput<'vir> {
         });
         let args = PledgeExpr::pledge_args(result, args);
         let mut wands = Vec::new();
-        // A call of a trait function goes through the trait (see `TraitFnEnc`).
-        let tcx = visitor.vcx.tcx();
-        let via_trait = tcx
-            .opt_associated_item(self.function_data.def_id())
-            .is_some_and(|item| item.trait_container(tcx).is_some());
+        let via_trait = visitor
+            .vcx
+            .tcx()
+            .trait_of_assoc(self.function_data.def_id())
+            .is_some();
         for wand_data in self.viper_wands() {
             let Some(wand) = self.mk_wand(
                 &wand_data,
@@ -597,11 +597,8 @@ impl TaskEncoder for WandEnc {
                 .map_err(|message| EncodeFullError::unsupported(message, Vec::new()))?;
             // The trait pledge refers to a single expiry, so it is only
             // attached if there is a single wand.
-            let tcx = vcx.tcx();
             if let [wand] = output.wands.as_mut_slice()
-                && tcx
-                    .opt_associated_item(def_id)
-                    .is_some_and(|item| item.trait_container(tcx).is_some())
+                && vcx.tcx().trait_of_assoc(def_id).is_some()
             {
                 let given_back = wand.rhs.iter().map(|g| g.mir_local()).collect();
                 wand.trait_pledge = Some(trait_fn::trait_pledge(vcx, deps, def_id, &given_back)?);
