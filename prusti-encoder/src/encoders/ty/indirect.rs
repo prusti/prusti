@@ -88,17 +88,32 @@ type Variants<'vir> = Vec<(
     Vec<(&'vir TyUsePureField<'vir>, IndirectPredicate<'vir>)>,
 )>;
 
+/// The discriminant functions of an enum's deep snapshot and, if it
+/// constructs one, of its shallow snapshot with the shallow snapshot's type.
+type DiscrFns<'vir> = (
+    vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+    Option<(
+        vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+        vir::TypeCSnap<'vir>,
+    )>,
+);
+
 /// The case split on the variant of the enum value `self_snap`, of the
 /// conjunction of `field` over the fields of each variant. The first variant
 /// holds when no other is selected.
 fn variant_case_split<'vir, 'tcx>(
     vcx: &'vir vir::VirCtxt<'tcx>,
-    snap_to_discr_snap: vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+    (snap_to_discr_snap, shallow_snap_to_discr_snap): DiscrFns<'vir>,
     self_snap: vir::ExprCSnap<'vir>,
     variants: &Variants<'vir>,
     field: impl Fn(vir::ExprSnap<'vir>, IndirectPredicate<'vir>) -> vir::ExprBool<'vir>,
 ) -> vir::ExprBool<'vir> {
-    let self_discr = snap_to_discr_snap.call()(self_snap);
+    let self_discr = match shallow_snap_to_discr_snap {
+        Some((discr, shallow_ty)) if vir::HasType::ty(self_snap) == shallow_ty => {
+            discr.call()(self_snap)
+        }
+        _ => snap_to_discr_snap.call()(self_snap),
+    };
     let variant_conjs: Vec<_> = variants
         .iter()
         .map(|(discr, fields)| {
@@ -295,7 +310,10 @@ impl TaskEncoder for IndirectPredicatesEnc {
                     }
                 }
                 TySpecifics::EnumLike(data) => {
-                    let snap_to_discr_snap = data.data.1.snap_to_discr_snap;
+                    let discr_fns = (
+                        data.data.1.snap_to_discr_snap,
+                        data.data.1.shallow_snap_to_discr_snap,
+                    );
 
                     let variant_preds = data
                         .variants
@@ -318,7 +336,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                             move |vcx, self_expr: vir::ExprGenSnap<_, _>| {
                                 variant_case_split(
                                     vcx,
-                                    snap_to_discr_snap,
+                                    discr_fns,
                                     self_expr.downcast_ty(),
                                     &variant_preds,
                                     |field_snap, inner| inner.application.reify(vcx, field_snap),
@@ -333,7 +351,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
                             variant_case_split(
                                 vcx,
-                                snap_to_discr_snap,
+                                discr_fns,
                                 self_expr.downcast_ty(),
                                 &variant_preds,
                                 |field_snap, inner| inner.unchanged.reify(vcx, (field_snap, label)),

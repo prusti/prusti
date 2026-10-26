@@ -59,11 +59,25 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                                 .deps
                                 .require_dep::<crate::encoders::TyUseImpureEnc>(inner_ty_task)?;
                             caster.cast_to_caller_ctx(inner_ty.ref_to_deep_snap(ref_expr))
+                        } else if e_ty.is_shallow(snap) {
+                            // E.g. a mutable reference read out of a type
+                            // parameter's snapshot (such as a tuple's field),
+                            // which is shallow.
+                            // TODO: Enable deep snapshots of generic types
+                            return Err(EncodeFullError::unsupported(
+                                format!(
+                                    "dereference of the mutable reference `{}` in pure code, \
+                                     whose snapshot does not hold the value behind it (e.g. as \
+                                     it is stored in a tuple, a field of generic type or \
+                                     another reference)",
+                                    place_ty.ty
+                                ),
+                                vec![self.current_span()],
+                            ));
                         } else {
-                            // Elsewhere the snapshot is deep (see
-                            // `encode_projection`), so the value behind the
-                            // mutable reference is part of it. (Reading the
-                            // heap would not work in axioms.)
+                            // Elsewhere the value behind the mutable reference
+                            // is part of its deep snapshot. (Reading the heap
+                            // would not work in axioms.)
                             e_ty.value_access(snap)
                         };
                         EncodedPlace::new(val_expr, Some(ref_expr)).with_metadata(metadata)
@@ -215,63 +229,15 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     ) -> EncodeResult<'vir, EncodedPlace<'vir>, MirPureEnc> {
         let mut place_ty = base_ty;
         let mut encoded_place = base;
-        // Outside of an impure context, the value behind a mutable reference
-        // is read out of the reference's snapshot. Only a deep snapshot holds
-        // it, i.e. one whose enclosing places' types all construct deep
-        // snapshots (in a tuple, for example, the reference's snapshot is
-        // shallow).
-        let context = self.context;
-        let constructs_deep_snapshot = move |ty| {
-            RustTyDecomposition::from_ty(ty, context)
-                .ty
-                .construct_deep_snapshot
-        };
-        let mut deep = constructs_deep_snapshot(place_ty.ty);
         for &elem in projection {
-            if self.check_mut_derefs
-                && !deep
-                && matches!(elem, mir::ProjectionElem::Deref)
-                && matches!(place_ty.ty.kind(), TyKind::Ref(.., ty::Mutability::Mut))
-            {
-                return Err(EncodeFullError::unsupported(
-                    format!(
-                        "dereference of the mutable reference `{}` in pure code, unless it is \
-                         in an argument or the result outside of shared references, tuples, \
-                         other types without lifetime parameters, and fields of generic type",
-                        place_ty.ty
-                    ),
-                    vec![self.current_span()],
-                ));
-            }
             // The snapshots of the arguments and the result are pinned to a
             // state, so the only read of the heap is the dereference of a
             // mutable reference in an impure context; only that is wrapped.
             let heap_read = self.impure_context
                 && matches!(elem, mir::ProjectionElem::Deref)
                 && matches!(place_ty.ty.kind(), TyKind::Ref(.., ty::Mutability::Mut));
-            // An ADT is encoded once over its generic parameters, so a field
-            // whose declared type is a type parameter (or an alias of one)
-            // is read through the parameter's snapshot, which is the shallow
-            // snapshot of the instantiated type, even if the ADT's snapshot
-            // is deep.
-            // We currently do not allow this case to stay sound.
-            // TODO: Enable deep snapshots of generic types or nested mutrefs
-            let generic_field = match (elem, place_ty.ty.kind()) {
-                (mir::ProjectionElem::Field(field, _), TyKind::Adt(adt, _)) => {
-                    let tcx = self.vcx.tcx();
-                    let variant = place_ty.variant_index.unwrap_or(abi::FIRST_VARIANT);
-                    let identity = ty::GenericArgs::identity_for_item(tcx, adt.did());
-                    let declared = adt.variant(variant).fields[field].ty(tcx, identity);
-                    matches!(
-                        declared.skip_normalization().kind(),
-                        TyKind::Param(_) | TyKind::Alias(..)
-                    )
-                }
-                _ => false,
-            };
             encoded_place = self.encode_place_element(curr_ver, place_ty, elem, encoded_place)?;
             place_ty = place_ty.projection_ty(self.vcx.tcx(), elem);
-            deep &= !generic_field && constructs_deep_snapshot(place_ty.ty);
             if heap_read && modes.contains(Modes::OLD) {
                 // An `old` around a pinned snapshot would be a no-op, but would
                 // break the match with the callee's wand at a call site, where
