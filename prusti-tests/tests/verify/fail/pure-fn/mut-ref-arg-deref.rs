@@ -17,7 +17,7 @@ fn client(s: &mut S) {
     prusti_assert!(v1 == 3);
     s.v = 4;
     let v2 = get(s);
-    prusti_assert!(v2 == 3); //~ ERROR: assertion might not hold
+    prusti_assert!(v2 == 3); //~ ERROR: the asserted expression might not hold
 }
 
 fn main() {}

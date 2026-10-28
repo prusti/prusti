@@ -8,7 +8,7 @@ pub fn test(x: &mut i32) {
     *y = 7;
     let z = y;
     prusti_assert!(*z == 7);
-    prusti_assert!(*z == 1); //~ ERROR: assertion might not hold
+    prusti_assert!(*z == 1); //~ ERROR: the asserted expression might not hold
 }
 
 fn main() {}
