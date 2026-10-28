@@ -36,7 +36,8 @@ fn impure(t: (S<'_>, i32)) {
 
 fn client<X: Tr>(t: &X, x: &mut i32) {
     let _ = f((S { r: &mut *x }, 0));
-    let _ = t.get((&mut *x, 0));
+    // The specs of `Tr::get` are skipped, so its precondition is unknown.
+    let _ = t.get((&mut *x, 0)); //~ ERROR: precondition might not hold
 }
 
 fn main() {}

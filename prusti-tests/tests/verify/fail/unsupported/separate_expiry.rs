@@ -47,10 +47,10 @@ pub trait T {
         'b: 'c;
 }
 
-pub fn trait_caller<X: T>(t: &X) { //~ERROR: cannot encode function body `trait_caller`: borrows in the result that expire separately but depend on a common argument are not supported
+pub fn trait_caller<X: T>(t: &X) {
     let mut a = 1;
     let mut b = 2;
-    let (ra, rb) = t.two(&mut a, &mut b);
+    let (ra, rb) = t.two(&mut a, &mut b); //~ERROR: cannot encode function body `trait_caller`: borrows in the result that expire separately but depend on a common argument are not supported
     *ra = 3;
     *rb = 4;
 }

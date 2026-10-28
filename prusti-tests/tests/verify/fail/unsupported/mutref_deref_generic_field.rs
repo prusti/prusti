@@ -23,13 +23,10 @@ impl Tr for S {
     }
 }
 
-// The two calls see different values behind the reference.
+// The specs of `Tr::get` are skipped, so its precondition is unknown.
 fn client<X: Tr>(t: &X, x: &mut i32) {
     *x = 1;
-    let r1 = t.get(W { t: &mut *x, p: PhantomData });
-    *x = 2;
-    let r2 = t.get(W { t: &mut *x, p: PhantomData });
-    prusti_assert!(r1 == r2); //~ ERROR: assertion might not hold
+    let _ = t.get(W { t: &mut *x, p: PhantomData }); //~ ERROR: precondition might not hold
 }
 
 fn main() {}

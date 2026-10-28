@@ -14,7 +14,7 @@ fn pass<'a>(s: S<'a>) -> S<'a> {
 fn client(x: &mut i32) {
     let s = S { r: x };
     let _t = pass(s);
-    prusti_assert!(false); //~ ERROR: assertion might not hold
+    prusti_assert!(false); //~ ERROR: the asserted expression might not hold
 }
 
 fn main() {}
