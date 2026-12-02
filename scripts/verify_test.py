@@ -108,7 +108,7 @@ def verify_test(args):
     on it with the flags and the environment of the test's group."""
     args = parse_args(args)
     current_path = os.path.abspath(os.path.curdir)
-    if args.test_file.startswith('prusti-tests/'):
+    if args.test_file.startswith(('prusti-tests/', 'pcg/test-files/')):
         test_path = args.test_file
     else:
         candidate_test_paths = glob.glob(os.path.join(
@@ -127,7 +127,10 @@ def verify_test(args):
     # root, which `--exact` compares with this one.
     test_path = os.path.relpath(test_path, current_path).replace(os.sep, '/')
     if (not os.path.isfile(test_path)
-            or not re.fullmatch(r'prusti-tests/tests/[^/]+/(fail|pass|ui)/.+\.rs', test_path)
+            or not re.fullmatch(
+                r'prusti-tests/tests/[^/]+/(fail|pass|ui)/.+\.rs|pcg/test-files/[^/]+\.rs',
+                test_path
+            )
             or '/auxiliary/' in test_path):
         error("Not a test file that the test harness runs: {}", test_path)
     report("Found test: {}", test_path)

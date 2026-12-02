@@ -42,6 +42,10 @@ $ ./x.py test --test main -- --bless tests/verify/ui/warnings.rs
 
 A test marked `//@ known-failure` shows a bug or a missing feature: it succeeds as long as it fails and fails once it passes, so that the marker gets removed. For a `ui` test, failing means that its output differs from its files, which `--bless` then leaves unchanged. Removing the marker line shifts the line numbers in the output, so bless the test again afterwards. Some known failures are tests of features that do not exist yet; their files keep the output of an older Prusti, which the test can never match, so once the feature works, remove the marker and bless the test.
 
+## The PCG's tests
+
+The harness also runs the PCG's test programs in `pcg/test-files`, which are expected to verify. The ones that do not verify yet are listed in `prusti-tests/tests/pcg-known-failures.txt` and treated like tests marked `//@ known-failure`.
+
 ## Additional flags
 
 Some tests require setting additional flags, for example, to ensure that the number of quantifier instantiations is below a certain bound. This can be achieved by adding at the top of the test file `//@ compile-flags:` followed by the [list of arguments](../config/flags.md) to Prusti. For example, the following comment would bound the number of unique triggers used to instantiate a quantifier to 20:
