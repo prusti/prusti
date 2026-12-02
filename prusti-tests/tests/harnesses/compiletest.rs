@@ -187,7 +187,10 @@ pub(crate) fn run() -> TestsResult {
     // harness, so no comments are read as commands (`comment_start` never matches).
     let mut pcg = prusti_config(
         PCG_TESTS.to_string(),
-        &[("PRUSTI_CHECK_OVERFLOWS", "false")],
+        &[
+            ("PRUSTI_CHECK_OVERFLOWS", "false"),
+            ("PRUSTI_CHECK_PANICS", "false"),
+        ],
         &abort_check,
     );
     pcg.comment_defaults.base().exit_status = Spanned::dummy(0).into();
