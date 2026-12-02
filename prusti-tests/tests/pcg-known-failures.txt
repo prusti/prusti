@@ -1,140 +1,140 @@
-002_list_zero.rs                                     # internal error: no backtranslation for assert.failed:wand.not.found
-003_unnest.rs                                        # unsupported feature: cannot encode method `unnest`: borrows in the result that expire separately but depend...
-004_chunks.rs                                        # internal error: no backtranslation for application.precondition:insufficient.permission
-006_cursor.rs                                        # verification error: precondition of `core::panicking::panic` might not hold
-008_parse_parens.rs                                  # verification error: precondition of `core::panicking::panic` might not hold
-009_punct.rs                                         # verification error: precondition of `core::panicking::panic` might not hold
-010_members.rs                                       # verification error: precondition of `core::panicking::panic` might not hold
-011_display.rs                                       # verification error: precondition of `core::panicking::panic` might not hold
-017_entry.rs                                         # verification error: precondition of `core::panicking::panic` might not hold
-018_slice.rs                                         # verification error: precondition of `core::panicking::panic` might not hold
-022_itoa_format.rs                                   # unsupported feature: cannot encode function body `Buffer::format`: dereference of the raw pointer `*mut [st...
-023_lazy_poll.rs                                     # unsupported feature: cannot encode function body `Lazy::<T, F>::poll`: dereference of the raw pointer `*mut T`
-024_style_render_reset.rs                            # panic at prusti-encoder/src/encoders/mir_impure.rs: Err PcgError: { kind: Unsupported(AssignBorrowT...
-025_parse_str.rs                                     # internal error: error without position: postcondition.violated:insufficient.permission
-026_ref_in_struct.rs                                 # panic at prusti-encoder/src/encoders/mir_impure.rs: Err PcgInternalError: Didn't remove any leaves
-028_ranged_slice.rs                                  # verification error: the array or slice index may be out of bounds
-031_prusti_timeout.rs                                # verification error: precondition of `core::panicking::panic` might not hold
-032_deflate64_inputbuffer_advance.rs                 # internal error: no backtranslation for fold.failed:insufficient.permission
-033_hashtable_shrink_to_fit.rs                       # verification error: precondition of `core::panicking::panic` might not hold
-035_miniz_oxide_new_output_buffer.rs                 # unsupported feature: cannot encode method `CallbackOut::<'_>::new_output_buffer`: borrows in the result tha...
-036_gimli_endian_slice.rs                            # verification error: precondition of `core::panicking::panic` might not hold
-037_demo_loop.rs                                     # internal error: no backtranslation for assert.failed:insufficient.permission
-039_cfi.rs                                           # internal error: no backtranslation for fold.failed:insufficient.permission
-040_object_archive.rs                                # panic at prusti-encoder/src/encoders/mir_impure.rs: not yet implemented: Unsupported ProjectionElem...
-041_itertools_k_smallest.rs                          # verification error: precondition of `core::panicking::panic` might not hold
-042_dfa_dense.rs                                     # internal error: no backtranslation for call.precondition:insufficient.permission
-043_der_length.rs                                    # panic at prusti-encoder/src/encoders/ty/use_impure.rs: cannot unfold array type without index
-044_rand_weighted_index.rs                           # internal error: no backtranslation for application.precondition:insufficient.permission
-045_closure.rs                                       # unsupported feature: cannot encode function body `make_static`: the pointer coercion `ReifyFnPointer(Safe)`
-061_hashset_union.rs                                 # internal error: error without position: invariant.not.established:insufficient.permission
-067_proc_macro2_trailing_backslash.rs                # verification error: precondition of `core::panicking::panic` might not hold
-068_miniz_push_dict_out.rs                           # internal error: no backtranslation for call.precondition:insufficient.permission
-069_http_header_map.rs                               # internal error: no backtranslation for call.precondition:insufficient.permission
-070_tonic_decode_chunk.rs                            # verification error: precondition of `core::panicking::panic` might not hold
-071_serde_with_deserialize.rs                        # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-074_aliases_projection.rs                            # unsupported feature: cannot encode function body `main`: Prusti does not look inside `std::mem::MaybeUninit...
-076_slice_write.rs                                   # internal error: no backtranslation for call.precondition:insufficient.permission
-077_flowistry_interior_mutability_not_observable.rs  # internal error: no backtranslation for call.precondition:insufficient.permission
-078_interior_mutability_observable.rs                # internal error: no backtranslation for call.precondition:insufficient.permission
-080_crc_bytewise.rs                                  # verification error: verification timed out after 60 seconds
-081_shared_ref.rs                                    # internal error: no backtranslation for application.precondition:insufficient.permission
-087_function_w_reborrow.rs                           # unsupported feature: cannot encode method `f`: borrows in the result that expire separately but depend on a...
-088_impossible_function.rs                           # verification error: precondition of `core::panicking::panic` might not hold
-088_oopsla_get_nth.rs                                # internal error: error without position: postcondition.violated:insufficient.permission
-090_iterated_borrow_assign_fn.rs                     # internal error: no backtranslation for application.precondition:insufficient.permission
-091_iterated_borrow_swap_fn.rs                       # internal error: no backtranslation for application.precondition:insufficient.permission
-091_loop.rs                                          # internal error: no backtranslation for assert.failed:insufficient.permission
-093_oopsla_list.rs                                   # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-094_inline_asm.rs                                    # panic at prusti-encoder/src/encoders/mir_impure.rs: Err PcgError: { kind: Unsupported(InlineAssembl...
-103_function_w_reborrow.rs                           # unsupported feature: cannot encode method `f`: borrows in the result that expire separately but depend on a...
-104_impossible_fn.rs                                 # verification error: precondition of `core::panicking::panic` might not hold
-105_loop.rs                                          # unsupported feature: cannot encode function body `main`: Prusti does not look inside `std::mem::MaybeUninit...
-107_swap2.rs                                         # internal error: no backtranslation for call.precondition:insufficient.permission
-108_double_ref.rs                                    # internal error: no backtranslation for call.precondition:insufficient.permission
-112_oopsla_nested.rs                                 # internal error: no backtranslation for call.precondition:insufficient.permission
-114_loop_oopsla.rs                                   # internal error: error without position: invariant.not.established:insufficient.permission
-116_jonas_loop.rs                                    # internal error: no backtranslation for application.precondition:insufficient.permission
-118_polonius_jasper_bug_2.rs                         # internal error: no backtranslation for application.precondition:insufficient.permission
-120_oopsla_get_nth_2.rs                              # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-121_oopsla_complexinvariant.rs                       # internal error: no backtranslation for call.precondition:insufficient.permission
-123_oopsla_mutwrapper.rs                             # internal error: no backtranslation for call.precondition:insufficient.permission
-124_jonas_walk.rs                                    # internal error: no backtranslation for assert.failed:wand.not.found
-126_hashbrown_occupied_error.rs                      # verification error: precondition of `core::panicking::panic` might not hold
-127_syn_tokenbuffer.rs                               # internal error: no backtranslation for application.precondition:insufficient.permission
-128_oopsla_borrow_last.rs                            # internal error: no backtranslation for call.precondition:insufficient.permission
-131_hashset_insert_unique_unchecked.rs               # verification error: precondition of `core::panicking::panic` might not hold
-132_oopsla_loop_fix.rs                               # internal error: cannot encode function body `main`: ? CyclicError
-133_multi_block.rs                                   # unsupported feature: cannot encode method `f`: borrows in the result that expire separately but depend on a...
-134_nested_variance.rs                               # internal error: no backtranslation for application.precondition:insufficient.permission
-135_nested_in_struct.rs                              # internal error: no backtranslation for application.precondition:insufficient.permission
-137_list_push.rs                                     # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-140_loop_fix_2.rs                                    # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-142_youssef.rs                                       # internal error: no backtranslation for apply.failed:wand.not.found
-143_nested_refs_loop.rs                              # unsupported feature: cannot encode function body `main`: Prusti does not look inside `std::mem::MaybeUninit...
-144_polonius_loop_live.rs                            # unsupported feature: cannot encode function body `COUNTER::{constant#0}::{closure#0}`: unsupported rvalue &...
-146_prusti_loop.rs                                   # internal error: no backtranslation for call.precondition:insufficient.permission
-147_syn_pairs_punctuated.rs                          # internal error: no backtranslation for apply.failed:wand.not.found
-149_serde_error_fmt.rs                               # unsupported feature: cannot encode method `std::fmt::Formatter::<'a>::debug_tuple`: borrows in the result t...
-150_regex_bytes.rs                                   # verification error: precondition of `core::panicking::panic` might not hold
-151_bytes_chain.rs                                   # internal error: no backtranslation for call.precondition:insufficient.permission
-153_handles_encoding_source.rs                       # verification error: precondition of `core::panicking::panic` might not hold
-154_prusti_wand_identity2.rs                         # verification error: precondition of `core::panicking::panic` might not hold
-157_slicevec_split_off.rs                            # unsupported feature: cannot encode function body `<SliceVec<'s, T> as std::default::Default>::default`: mut...
-158_remove_future_lifetime.rs                        # unsupported feature: cannot encode function body `remove_future_lifetime`: unsizing of `RawPtr_mutable` (on...
-159_rustls_chunker.rs                                # verification error: precondition of `core::panicking::panic` might not hold
-160_hybrid_dfa.rs                                    # verification error: precondition of `core::panicking::panic` might not hold
-161_load_command.rs                                  # verification error: precondition of `core::panicking::panic` might not hold
-162_prop_from_field.rs                               # internal error: no backtranslation for invariant.not.established:wand.not.found
-163_serde_flat_map.rs                                # panic at prusti-encoder/src/encoders/const.rs: called `Option::unwrap()` on a `None` value
-164_itertools_exactly_one_err.rs                     # unsupported feature: cannot encode method `std::fmt::Formatter::<'a>::debug_struct`: borrows in the result...
-165_subscriber.rs                                    # unsupported feature: cannot encode method `std::fmt::Formatter::<'a>::debug_struct`: borrows in the result...
-167_once_lock.rs                                     # unsupported feature: cannot encode function body `<OnceLock<T> as std::ops::Drop>::drop`: dereference of th...
-168_nested_ref.rs                                    # internal error: no backtranslation for call.precondition:insufficient.permission
-169_nested_oopsla.rs                                 # internal error: no backtranslation for call.precondition:insufficient.permission
-170_indexmap_entry.rs                                # unsupported feature: cannot encode method `std::fmt::Formatter::<'a>::debug_tuple`: borrows in the result t...
-171_miniz_oxide_callback_flush.rs                    # internal error: no backtranslation for call.precondition:insufficient.permission
-173_list_placeholder.rs                              # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-175_twophase_upgrade_exclusive.rs                    # verification error: precondition of `core::panicking::panic` might not hold
-176_twophase_upgrade_exclusive_2.rs                  # verification error: precondition of `core::panicking::panic` might not hold
-178_polonius_yaml_stream_start.rs                    # internal error: no backtranslation for apply.failed:wand.not.found
-179_loop_future.rs                                   # panic at prusti-encoder/src/encoders/mir_impure.rs: Err PcgInternalError: Didn't remove any leaves
-184_oopsla_loop.rs                                   # internal error: no backtranslation for call.precondition:insufficient.permission
-185_multi_layer_loop.rs                              # internal error: no backtranslation for assert.failed:insufficient.permission
-187_loop_requires_owned_expand.rs                    # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-188_crypto_neg_mod.rs                                # verification error: precondition of `core::panicking::panic` might not hold
-190_pest.rs                                          # internal error: no backtranslation for application.precondition:insufficient.permission
-191_oopsla_examples.rs                               # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-192_loop_rb.rs                                       # internal error: no backtranslation for call.precondition:insufficient.permission
-195_flowistry_pointer_mutate_pointer.rs              # internal error: no backtranslation for call.precondition:insufficient.permission
-201_jasper_loop.rs                                   # verification error: precondition of `core::panicking::assert_failed` might not hold
-204_brotli_copy_from_to.rs                           # internal error: no backtranslation for call.precondition:insufficient.permission
-208_issue_91.rs                                      # unsupported feature: cannot encode method `RefOrMut::<'a, T>::reborrow`: borrows in the result that expire...
-209_rfmig_demos.rs                                   # internal error: error without position: invariant.not.established:insufficient.permission
-213_unsound.rs                                       # panic at prusti-encoder/src/encoders/mir_fn/signature.rs: not yet implemented
-214_guide.rs                                         # verification error: the array or slice index may be out of bounds
-216_nested.rs                                        # internal error: no backtranslation for call.precondition:insufficient.permission
-217_prusti_simple_pledge.rs                          # verification error: precondition of `core::panicking::panic` might not hold
-219_twophase.rs                                      # internal error: no backtranslation for application.precondition:insufficient.permission
-220_alias.rs                                         # unsupported feature: cannot encode function body `main`: Prusti does not look inside `std::mem::MaybeUninit...
-221_alias.rs                                         # verification error: precondition of `core::panicking::panic` might not hold
-223_trait_method_type_before_region.rs               # verification error: precondition of `core::panicking::assert_failed` might not hold
-224.rs                                               # unsupported feature: cannot encode method `<A<'a> as Foo<'a>>::get`: borrows in the result that expire sepa...
-229_closure_body_annotations.rs                      # internal error: no backtranslation for call.precondition:insufficient.permission
-230_join_validity_conditions.rs                      # verification error: precondition of `core::panicking::panic` might not hold
-231_loop_invariant_unpack.rs                         # verification error: precondition of `core::panicking::panic` might not hold
-233_loop_partial_pack.rs                             # internal error: no backtranslation for unfold.failed:insufficient.permission
-234_read_obtain_blocked_field.rs                     # internal error: no backtranslation for application.precondition:insufficient.permission
-235_remote_loop_root.rs                              # internal error: no backtranslation for assert.failed:wand.not.found
-236_read_loop_capabilities.rs                        # internal error: no backtranslation for exhale.failed:insufficient.permission
-237_loop_invariant_capability_merge.rs               # internal error: no backtranslation for exhale.failed:insufficient.permission
-238_loop_successor_expansions.rs                     # internal error: no backtranslation for application.precondition:insufficient.permission
-240_join_loop_abstraction.rs                         # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-240_loop_invariant_lifetime_projections.rs           # internal error: error without position: invariant.not.established:insufficient.permission
-241_loop_cut_outputs.rs                              # panic at prusti-encoder/src/encoders/impure/fn_wand.rs: Err DependencyError: [DependencyErrorLink {...
-242_loop_read_deref.rs                               # internal error: no backtranslation for application.precondition:insufficient.permission
-243_dead_lifetime_struct_join.rs                     # internal error: no backtranslation for assert.failed:insufficient.permission
-244_loop_read_deref_mut_field.rs                     # internal error: no backtranslation for call.precondition:insufficient.permission
-247_call_result_edges.rs                             # internal error: error without position: postcondition.violated:insufficient.permission
-250_region_flows_into_regions_in.rs                  # verification error: precondition of `core::panicking::panic` might not hold
-251_closure_capture_borrow_flow.rs                   # internal error: no backtranslation for call.precondition:insufficient.permission
+002_list_zero.rs
+003_unnest.rs
+004_chunks.rs
+006_cursor.rs
+008_parse_parens.rs
+009_punct.rs
+010_members.rs
+011_display.rs
+017_entry.rs
+018_slice.rs
+022_itoa_format.rs
+023_lazy_poll.rs
+024_style_render_reset.rs
+025_parse_str.rs
+026_ref_in_struct.rs
+028_ranged_slice.rs
+031_prusti_timeout.rs
+032_deflate64_inputbuffer_advance.rs
+033_hashtable_shrink_to_fit.rs
+035_miniz_oxide_new_output_buffer.rs
+036_gimli_endian_slice.rs
+037_demo_loop.rs
+039_cfi.rs
+040_object_archive.rs
+041_itertools_k_smallest.rs
+042_dfa_dense.rs
+043_der_length.rs
+044_rand_weighted_index.rs
+045_closure.rs
+061_hashset_union.rs
+067_proc_macro2_trailing_backslash.rs
+068_miniz_push_dict_out.rs
+069_http_header_map.rs
+070_tonic_decode_chunk.rs
+071_serde_with_deserialize.rs
+074_aliases_projection.rs
+076_slice_write.rs
+077_flowistry_interior_mutability_not_observable.rs
+078_interior_mutability_observable.rs
+080_crc_bytewise.rs
+081_shared_ref.rs
+087_function_w_reborrow.rs
+088_impossible_function.rs
+088_oopsla_get_nth.rs
+090_iterated_borrow_assign_fn.rs
+091_iterated_borrow_swap_fn.rs
+091_loop.rs
+093_oopsla_list.rs
+094_inline_asm.rs
+103_function_w_reborrow.rs
+104_impossible_fn.rs
+105_loop.rs
+107_swap2.rs
+108_double_ref.rs
+112_oopsla_nested.rs
+114_loop_oopsla.rs
+116_jonas_loop.rs
+118_polonius_jasper_bug_2.rs
+120_oopsla_get_nth_2.rs
+121_oopsla_complexinvariant.rs
+123_oopsla_mutwrapper.rs
+124_jonas_walk.rs
+126_hashbrown_occupied_error.rs
+127_syn_tokenbuffer.rs
+128_oopsla_borrow_last.rs
+131_hashset_insert_unique_unchecked.rs
+132_oopsla_loop_fix.rs
+133_multi_block.rs
+134_nested_variance.rs
+135_nested_in_struct.rs
+137_list_push.rs
+140_loop_fix_2.rs
+142_youssef.rs
+143_nested_refs_loop.rs
+144_polonius_loop_live.rs
+146_prusti_loop.rs
+147_syn_pairs_punctuated.rs
+149_serde_error_fmt.rs
+150_regex_bytes.rs
+151_bytes_chain.rs
+153_handles_encoding_source.rs
+154_prusti_wand_identity2.rs
+157_slicevec_split_off.rs
+158_remove_future_lifetime.rs
+159_rustls_chunker.rs
+160_hybrid_dfa.rs
+161_load_command.rs
+162_prop_from_field.rs
+163_serde_flat_map.rs
+164_itertools_exactly_one_err.rs
+165_subscriber.rs
+167_once_lock.rs
+168_nested_ref.rs
+169_nested_oopsla.rs
+170_indexmap_entry.rs
+171_miniz_oxide_callback_flush.rs
+173_list_placeholder.rs
+175_twophase_upgrade_exclusive.rs
+176_twophase_upgrade_exclusive_2.rs
+178_polonius_yaml_stream_start.rs
+179_loop_future.rs
+184_oopsla_loop.rs
+185_multi_layer_loop.rs
+187_loop_requires_owned_expand.rs
+188_crypto_neg_mod.rs
+190_pest.rs
+191_oopsla_examples.rs
+192_loop_rb.rs
+195_flowistry_pointer_mutate_pointer.rs
+201_jasper_loop.rs
+204_brotli_copy_from_to.rs
+208_issue_91.rs
+209_rfmig_demos.rs
+213_unsound.rs
+214_guide.rs
+216_nested.rs
+217_prusti_simple_pledge.rs
+219_twophase.rs
+220_alias.rs
+221_alias.rs
+223_trait_method_type_before_region.rs
+224.rs
+229_closure_body_annotations.rs
+230_join_validity_conditions.rs
+231_loop_invariant_unpack.rs
+233_loop_partial_pack.rs
+234_read_obtain_blocked_field.rs
+235_remote_loop_root.rs
+236_read_loop_capabilities.rs
+237_loop_invariant_capability_merge.rs
+238_loop_successor_expansions.rs
+240_join_loop_abstraction.rs
+240_loop_invariant_lifetime_projections.rs
+241_loop_cut_outputs.rs
+242_loop_read_deref.rs
+243_dead_lifetime_struct_join.rs
+244_loop_read_deref_mut_field.rs
+247_call_result_edges.rs
+250_region_flows_into_regions_in.rs
+251_closure_capture_borrow_flow.rs

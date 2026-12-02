@@ -45,8 +45,6 @@ static PCG_KNOWN_FAILURES: LazyLock<BTreeSet<PathBuf>> = LazyLock::new(|| {
     fs::read_to_string("prusti-tests/tests/pcg-known-failures.txt")
         .unwrap()
         .lines()
-        .map(|line| line.split('#').next().unwrap().trim())
-        .filter(|name| !name.is_empty())
         .map(|name| Path::new(PCG_TESTS).join(name))
         .collect()
 });
