@@ -254,21 +254,27 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         tuple_ref: &PairUse<'vir>,
         mod_locals: &[mir::Local],
         branch: Option<Fragment<'vir>>,
-    ) -> EncodeResult<'vir, ExprRetAny<'vir, vir::Pair>, MirPureEnc> {
+    ) -> ExprRetAny<'vir, vir::Pair> {
         let Some(branch) = branch else {
-            // A branch that cannot complete (it ends in `unreachable` or a
-            // diverging call, or is the failing side of an `Assert`) merges
-            // the unreachable snapshots of the locals' types, whose
-            // precondition `false` requires the branch to be unreachable;
-            // with no locals to merge, nothing is checked.
-            let unreachable = mod_locals
-                .iter()
-                .map(|local| {
-                    let ty = self.ty_use(self.body.local_decls[*local].ty)?;
-                    Ok(ty.unreachable_to_snap())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(tuple_ref.mk_cons(&unreachable));
+            // Silicon can reuse a function's postcondition across expressions
+            // containing the same application. Give each branch its own
+            // function and return the whole pair in one application.
+            thread_local! {
+                static NEXT_UNREACHABLE_PAIR: std::cell::Cell<usize> =
+                    const { std::cell::Cell::new(0) };
+            }
+            let index = NEXT_UNREACHABLE_PAIR.with(|next| next.replace(next.get() + 1));
+            let name = vir::vir_format_identifier!(self.vcx, "unreachable_pair_{index}");
+            let unreachable = vir::FunctionIdn::<(), vir::Pair>::new(name, (), tuple_ref.ty);
+            self.unreachable_functions.push(self.vcx.mk_function(
+                unreachable,
+                (),
+                &[],
+                self.vcx.alloc_array(&[self.vcx.mk_bool::<false>()]),
+                None,
+                None,
+            ));
+            return unreachable.call()();
         };
         let tuple_args = mod_locals
             .iter()
@@ -278,7 +284,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                 self.mk_local_ex(version)
             })
             .collect::<Vec<_>>();
-        Ok(self.close_fragment(branch, tuple_ref.mk_cons(&tuple_args)))
+        self.close_fragment(branch, tuple_ref.mk_cons(&tuple_args))
     }
 
     /// Merges the branches of a conditional at `location` into `fragment`,
@@ -331,9 +337,9 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             .collect::<Result<_, _>>()?;
         let tuple_ref = self.deps.require_dep::<PairUseEnc>(mod_tys)?;
 
-        let mut phi_expr = self.branch_pair(&tuple_ref, &mod_locals, otherwise)?;
+        let mut phi_expr = self.branch_pair(&tuple_ref, &mod_locals, otherwise);
         for (cond, branch) in branches {
-            let branch = self.branch_pair(&tuple_ref, &mod_locals, branch)?;
+            let branch = self.branch_pair(&tuple_ref, &mod_locals, branch);
             phi_expr = self.vcx.mk_ternary_expr(cond, branch, phi_expr);
         }
 
