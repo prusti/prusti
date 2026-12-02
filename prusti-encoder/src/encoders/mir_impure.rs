@@ -44,7 +44,7 @@ use vir::{CastType, CompType, LocalDeclData};
 use crate::encoders::{
     self, MirBuiltinUseCastEnc, MirBuiltinUseCastTask, MirPureEnc, MirPureEncTask, PrustiBuiltin,
     PureKind, TyUseImpureEnc, WandEnc, WandEncTask,
-    impure::{WandOldOuter, assert_error_message},
+    impure::{WandOldOuter, assert_error_message, fn_wand::WandRhsKey},
     mir_fn::{CallTaskDescription, RustSignature, SpecBlockKind, SpecBlocks},
     mir_shared::{EncodeResult, PureRvalueEnc, RustcIntrinsic, unsupported_opaque},
     ty::{
@@ -610,7 +610,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         edge: &BorrowPcgEdge<'vir>,
         edge_action: EdgeAction,
         edge_to_loop: bool,
-        to_skip: &mut Vec<mir::BasicBlock>,
         mut footprint: Option<&mut Footprint<'_, 'vir>>,
     ) -> EncodeResult<'vir, (), E> {
         let cond_conjuncts = self.edge_condition(edge);
@@ -626,7 +625,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                 edge,
                 edge_action,
                 edge_to_loop,
-                to_skip,
                 footprint.as_deref_mut(),
             )
         })?;
@@ -660,7 +658,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         edge: &BorrowPcgEdge<'vir>,
         edge_action: EdgeAction,
         edge_to_loop: bool,
-        to_skip: &mut Vec<mir::BasicBlock>,
         mut footprint: Option<&mut Footprint<'_, 'vir>>,
     ) -> EncodeResult<'vir, (), E> {
         // In a package script, current places are read in the state before the
@@ -777,16 +774,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                     return Ok(());
                 }
                 let call = call_edge.metadata();
-                // We may be encoding multiple edges as a single wand, skip
-                // further edge removals. This is a hack to get around the fact
-                // that Viper doesn't support hyperwands.
-                if to_skip.contains(&call.location().block) {
-                    return Ok(());
-                }
-                to_skip.push(call.location().block);
-                // TODO: this applies *all* the wands for the referenced
-                //   function call; instead we should figure out which
-                //   wand it is based on the edge info.
                 // TODO: closures
                 let wands = self.deps.require_dep::<WandEnc>(WandEncTask {
                     data: call.function_data().unwrap(),
@@ -815,10 +802,30 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                                     self.encode_operand_snap_immediate(&operand.node)
                                 }))
                                 .collect::<EncodeResult<'vir, Vec<_>, E>>()?;
-                        let (label_pre, label_post) = self.call_labels[&call.location().block];
+                        let labels = self.call_labels[&call.location().block];
                         let call_ctx = self.gargs(caller_substs);
+
+                        // A wand restores the inputs blocked by its coupled
+                        // edge. Other edges from this call can expire earlier.
+                        let blocks_input = |input: WandRhsKey| {
+                            let operand = &args[*input.base()].node;
+                            call_edge.inputs().iter().any(|node| {
+                                node.region_idx() == input.region_idx()
+                                    && match (node.base(), operand) {
+                                        (
+                                            PlaceOrConst::Place(place),
+                                            mir::Operand::Copy(arg) | mir::Operand::Move(arg),
+                                        ) => place.place() == Place::from(*arg),
+                                        (
+                                            PlaceOrConst::Const(constant),
+                                            mir::Operand::Constant(arg),
+                                        ) => constant == arg.const_,
+                                        _ => false,
+                                    }
+                            })
+                        };
                         let wands =
-                            wands.call_wands(&wand_args, label_pre, label_post, call_ctx, self);
+                            wands.call_wands(&wand_args, labels, call_ctx, self, blocks_input);
                         for wand in wands {
                             if let Some(footprint) = &mut footprint {
                                 footprint.parts.push(self.vcx.mk_wand_expr(wand));
@@ -854,7 +861,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         borrows_state: &BorrowsState<'_, 'vir>,
         footprint: &mut Footprint<'_, 'vir>,
     ) -> EncodeResult<'vir, (), E> {
-        let mut to_skip = Vec::new();
         let actions = footprint.actions;
         for action in actions {
             self.pcs_handle_edge(
@@ -862,7 +868,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                 action.edge(),
                 EdgeAction::Remove,
                 false,
-                &mut to_skip,
                 Some(footprint),
             )?;
         }
@@ -1011,7 +1016,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         action: &BorrowPcgAction<'vir>,
         edge_to_loop: bool,
     ) -> EncodeResult<'vir, (), E> {
-        let mut to_skip = Vec::new();
         match action.kind() {
             //Restore(RestoreCapability<'tcx>),
             //MakePlaceOld(Place<'tcx>),
@@ -1022,17 +1026,11 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                 edge,
                 EdgeAction::Remove,
                 edge_to_loop,
-                &mut to_skip,
                 None,
             ),
-            BorrowPcgActionKind::AddEdge { edge } => self.pcs_handle_edge(
-                pcg.borrow_pcg(),
-                edge,
-                EdgeAction::Add,
-                edge_to_loop,
-                &mut to_skip,
-                None,
-            ),
+            BorrowPcgActionKind::AddEdge { edge } => {
+                self.pcs_handle_edge(pcg.borrow_pcg(), edge, EdgeAction::Add, edge_to_loop, None)
+            }
             BorrowPcgActionKind::Weaken(weaken)
                 if matches!(
                     weaken.from_cap(),

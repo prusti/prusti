@@ -47,3 +47,30 @@ pub fn test1() {
     let x = reborrow(&mut a);
     *x = 4;
 }
+
+#[trusted]
+#[ensures(*result == old(*x))]
+fn reborrow_with_shared_arg<'a, X>(_t: &X, x: &'a mut i32) -> &'a mut i32 {
+    x
+}
+
+fn test_reborrow_with_shared_arg<X>(t: &X, x: &mut i32) {
+    *x = 1;
+    let r = reborrow_with_shared_arg(t, x);
+    assert!(*r == 1);
+    *r = 7;
+    *x = 8;
+}
+
+#[trusted]
+#[ensures(*result == old(*x))]
+fn reborrow_with_outlives_bound<'a, X: 'a>(_t: &X, x: &'a mut i32) -> &'a mut i32 {
+    x
+}
+
+fn test_reborrow_with_outlives_bound<'a, X: 'a>(t: &X, x: &'a mut i32) -> &'a mut i32 {
+    *x = 3;
+    let r = reborrow_with_outlives_bound(t, x);
+    assert!(*r == 3);
+    r
+}
