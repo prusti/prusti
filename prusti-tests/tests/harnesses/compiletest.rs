@@ -8,21 +8,22 @@ use prusti_server::{
     save_verification_cache, spawn_server_thread, verification_cache_hits_and_misses,
 };
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::Write,
     num::NonZeroUsize,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex,
+        LazyLock, Mutex,
     },
 };
 use ui_test::{
     custom_flags::rustfix::RustfixMode,
     default_file_filter, default_per_file_config, run_tests_generic,
-    spanned::Spanned,
+    spanned::{Span, Spanned},
     status_emitter::{Gha, StatusEmitter},
-    AbortCheck, Args, Config,
+    AbortCheck, Args, Config, Revisioned,
 };
 
 /// The test groups, each with `fail`, `pass` and `ui` tests in `prusti-tests/tests/<group>/`, and
@@ -37,6 +38,16 @@ const GROUPS: [(&str, &[(&str, &str)]); 4] = [
     // Test the verifier with overflow checks enabled.
     ("verify_overflow", &[]),
 ];
+
+const PCG_TESTS: &str = "pcg/test-files";
+
+static PCG_KNOWN_FAILURES: LazyLock<BTreeSet<PathBuf>> = LazyLock::new(|| {
+    fs::read_to_string("prusti-tests/tests/pcg-known-failures.txt")
+        .unwrap()
+        .lines()
+        .map(|name| Path::new(PCG_TESTS).join(name))
+        .collect()
+});
 
 type TestsResult = ui_test::color_eyre::Result<()>;
 
@@ -69,19 +80,26 @@ fn prusti_config(path: String, env: &[(&str, &str)], abort_check: &AbortCheck) -
     config
         .custom_comments
         .insert("known-failure", |parser, _args, span| {
-            KNOWN_FAILURES.fetch_add(1, Ordering::Relaxed);
-            parser.exit_status = Spanned::new(1, span.clone()).into();
-            parser.normalize_stderr.push((
-                ui_test::Match::Regex(regex::bytes::Regex::new("(?s).*").unwrap()),
-                b"".into(),
-            ));
-            parser.set_custom_once("no-rustfix", (), span);
+            expect_known_failure(parser, span);
         });
     config
 }
 
+fn expect_known_failure(comments: &mut Revisioned, span: Span) {
+    KNOWN_FAILURES.fetch_add(1, Ordering::Relaxed);
+    comments.exit_status = Spanned::new(1, span).into();
+    comments.normalize_stderr.push((
+        ui_test::Match::Regex(regex::bytes::Regex::new("(?s).*").unwrap()),
+        b"".into(),
+    ));
+    comments.set_custom("no-rustfix", ());
+}
+
 fn per_file_config(config: &mut Config, file_contents: &Spanned<Vec<u8>>) {
     default_per_file_config(config, file_contents);
+    if PCG_KNOWN_FAILURES.contains(&file_contents.span.file) {
+        expect_known_failure(config.comment_defaults.base(), Span::default());
+    }
     // Expected outputs refer to the directory of the test file as `$DIR`. Not
     // `Config::path_filter`, which canonicalizes the path, while the outputs show it relative.
     if let Some(dir) = file_contents.span.file.parent() {
@@ -163,6 +181,20 @@ pub(crate) fn run() -> TestsResult {
             });
         configs.extend([fail, pass, ui]);
     }
+    // The PCG's test programs, run like `verify` tests. Their comments are for the PCG's test
+    // harness, so no comments are read as commands (`comment_start` never matches).
+    let mut pcg = prusti_config(
+        PCG_TESTS.to_string(),
+        &[
+            ("PRUSTI_CHECK_OVERFLOWS", "false"),
+            ("PRUSTI_CHECK_PANICS", "false"),
+        ],
+        &abort_check,
+    );
+    pcg.comment_defaults.base().exit_status = Spanned::dummy(0).into();
+    pcg.comment_defaults.base().require_annotations = Spanned::dummy(false).into();
+    pcg.comment_start = "\0";
+    configs.push(pcg);
     for config in &mut configs {
         config.with_args(&args);
         // Only `ui` tests have expected output files; `--bless` would write empty ones next to
@@ -244,7 +276,7 @@ pub(crate) fn run() -> TestsResult {
     });
 
     let known_failures = format!(
-        "Test files still marked `//@ known-failure`: {}",
+        "Known failures (`//@ known-failure` and `pcg-known-failures.txt`): {}",
         KNOWN_FAILURES.load(Ordering::Relaxed)
     );
     println!("{known_failures}");
