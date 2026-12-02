@@ -29,10 +29,7 @@ pub fn slice_index_touches<I>(_index: &I, _pos: usize) -> bool {
 impl<T> SliceIndex<[T]> for usize {
     #[trusted]
     #[pure]
-    // TODO: Convert to quantifier once custom triggers are supported
-    #[ensures(slice_index_touches(&self, 0) == (self == 0))]
-    #[ensures(slice_index_touches(&self, 1) == (self == 1))]
-    #[ensures(slice_index_touches(&self, 2) == (self == 2))]
+    #[ensures(forall(|i: usize| slice_index_touches(&self, i) == (self == i), triggers=[(slice_index_touches(&self, i),)]))]
     fn index(self, slice: &[T]) -> &T;
 
     #[trusted]
