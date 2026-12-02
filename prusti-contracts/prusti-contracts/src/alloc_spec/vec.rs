@@ -38,10 +38,7 @@ impl<T, A: core::alloc::Allocator> Vec<T, A> {
     #[trusted]
     #[ensures(self.len() == old(self.len()) + 1)]
     #[ensures(self[self.len() - 1] === value)]
-    // TODO: Convert to quantifier once custom triggers are supported
-    #[ensures(0 < old(self.len()) ==> &self[0] === old(&self[0]))]
-    #[ensures(1 < old(self.len()) ==> &self[1] === old(&self[1]))]
-    #[ensures(2 < old(self.len()) ==> &self[2] === old(&self[2]))]
+    #[ensures(forall(|i: usize| i < old(self.len()) ==> &self[i] === old(&self[i]), triggers=[(core::ops::Index::index(self, i),)]))]
     fn push(&mut self, value: T);
 }
 
@@ -69,9 +66,6 @@ where
     #[ensures(*result === *old(&self[index]))]
     #[after_expiry(self[index] === *before_expiry(&*result))]
     #[after_expiry(self.len() == old(self.len()))]
-    // TODO: Convert to quantifier once custom triggers are supported
-    #[after_expiry(0 < self.len() && !slice_index_touches(&index, 0) ==> &self[0] === old(&self[0]))]
-    #[after_expiry(1 < self.len() && !slice_index_touches(&index, 1) ==> &self[1] === old(&self[1]))]
-    #[after_expiry(2 < self.len() && !slice_index_touches(&index, 2) ==> &self[2] === old(&self[2]))]
+    #[after_expiry(forall(|i: usize| (i < self.len() && !slice_index_touches(&index, i)) ==> &self[i] === old(&self[i]), triggers=[(core::ops::Index::index(self, i),)]))]
     fn index_mut(&mut self, index: I) -> &mut I::Output;
 }
