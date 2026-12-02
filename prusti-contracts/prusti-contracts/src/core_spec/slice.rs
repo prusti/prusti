@@ -1,6 +1,7 @@
 use crate::*;
 
 use core::slice::SliceIndex;
+use alloc::vec::Vec;
 
 #[extern_spec]
 impl<T> [T] {
@@ -13,6 +14,17 @@ impl<T> [T] {
     #[pure]
     #[ensures(result == (self.len() == 0))]
     fn is_empty(&self) -> bool;
+
+    #[trusted]
+    #[requires(mid <= self.len())]
+    #[ensures(result.0.len() == mid)]
+    #[ensures(result.1.len() == old(self.len()) - mid)]
+    #[after_expiry(self.len() == old(self.len()))]
+    fn split_at_mut(&mut self, mid: usize) -> (&mut [T], &mut [T]);
+
+    #[trusted]
+    #[ensures(result.len() == self.len())]
+    fn to_vec(&self) -> Vec<T> where T: Clone;
 }
 
 /// Whether the slice index `index` addresses position `pos`. Uninterpreted;
