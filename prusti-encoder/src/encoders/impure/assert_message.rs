@@ -6,7 +6,6 @@ use prusti_utils::config;
 /// than checked.
 pub(crate) fn assert_error_message(msg: &mir::AssertMessage<'_>) -> Option<&'static str> {
     if !config::check_panics() {
-        // A failing runtime check panics, so it is assumed to pass.
         return None;
     }
     match *msg {
