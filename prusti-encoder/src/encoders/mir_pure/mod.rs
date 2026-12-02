@@ -341,6 +341,8 @@ impl TaskEncoder for MirPureEnc {
 
     type OutputFullDependency<'vir> = MirPureEncOutput<'vir>;
 
+    type OutputFullLocal<'vir> = Vec<vir::Function<'vir>>;
+
     type EncodingError = MirPureEncError;
 
     fn task_to_key<'vir>(task: &Self::TaskDescription<'vir>) -> Self::TaskKey<'vir> {
@@ -361,7 +363,7 @@ impl TaskEncoder for MirPureEnc {
         } = *task_key;
 
         tracing::debug!("encoding {def_id:?}");
-        let (inputs, expr, captures) = vir::with_vcx(move |vcx| {
+        let (inputs, expr, captures, unreachable_functions) = vir::with_vcx(move |vcx| {
             let body = kind.body(vcx, def_id, gargs);
 
             // Encode under the body's span: expression nodes pick up the
@@ -422,7 +424,7 @@ impl TaskEncoder for MirPureEnc {
                 )
             });
             add_debug_note!(expr.debug_info, "Inner expr: {}", expr_inner.debug_info);
-            Ok((inputs, expr, captures))
+            Ok((inputs, expr, captures, enc.unreachable_functions))
         })?;
         tracing::debug!("finished {def_id:?}");
 
@@ -432,7 +434,13 @@ impl TaskEncoder for MirPureEnc {
             expr,
             captures,
         };
-        Ok(((), output))
+        Ok((unreachable_functions, output))
+    }
+
+    fn emit_outputs<'vir>(program: &mut task_encoder::Program<'vir>) {
+        for function in Self::all_outputs_local(program).into_iter().flatten() {
+            program.add_function(function);
+        }
     }
 }
 
@@ -453,6 +461,7 @@ struct Enc<'vir: 'enc, 'enc> {
     uses: Uses,
     /// The index of the next merge, which makes its variable's name unique.
     phi_ctr: usize,
+    unreachable_functions: Vec<vir::Function<'vir>>,
     /// The modes the walk is in: the mode markers it passes enter and leave
     /// them. A mode's markers enclose a whole expression, so every branch of
     /// a conditional ends in the modes it starts in.
@@ -578,6 +587,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             version_ctr: IndexVec::from_elem_n(0, body.local_decls.len()),
             uses: Default::default(),
             phi_ctr: 0,
+            unreachable_functions: Vec::new(),
             modes: Modes::empty(),
             impure_context,
             captures,
