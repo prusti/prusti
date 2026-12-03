@@ -79,6 +79,12 @@ impl TaskEncoder for MethodCallEnc {
             let method_ref = MethodEncOutputRef {
                 method_ref: assoc_enc.call_stub_impure,
             };
+            // Likewise, the stub of a trait function whose wands cannot be
+            // generated is not emitted (see `TraitFnEnc`).
+            let wands_task = WandEncTask {
+                data: FunctionData::new(callee_def_id),
+            };
+            deps.require_dep::<WandEnc>(wands_task)?;
             (method_ref, deps.require_dep::<TraitFnEnc>(callee_def_id)?)
         } else {
             let method_ref = deps.require_ref::<MethodEnc>(task_key.callee)?;
