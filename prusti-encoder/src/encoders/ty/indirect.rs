@@ -50,8 +50,9 @@ pub struct IndirectPredicatesEnc;
 
 type ExprInput<'vir> = vir::ExprSnap<'vir>;
 type ExprOutput<'vir> = vir::ExprGenBool<'vir, ExprInput<'vir>, vir::ExprKind<'vir>>;
-/// The snapshot of the place whose lifetime projection it is, and a label.
-type UnchangedInput<'vir> = (ExprInput<'vir>, vir::CfgBlockLabelData<'vir>);
+/// The snapshot of the place whose lifetime projection it is, and a label, or
+/// `None` for the pre-state of the enclosing method.
+type UnchangedInput<'vir> = (ExprInput<'vir>, Option<vir::CfgBlockLabelData<'vir>>);
 type UnchangedOutput<'vir> = vir::ExprGenBool<'vir, UnchangedInput<'vir>, vir::ExprKind<'vir>>;
 
 /// The indirect predicates of a lifetime projection, as functions of the
@@ -88,17 +89,32 @@ type Variants<'vir> = Vec<(
     Vec<(&'vir TyUsePureField<'vir>, IndirectPredicate<'vir>)>,
 )>;
 
+/// The discriminant functions of an enum's deep snapshot and, if it
+/// constructs one, of its shallow snapshot with the shallow snapshot's type.
+type DiscrFns<'vir> = (
+    vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+    Option<(
+        vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+        vir::TypeCSnap<'vir>,
+    )>,
+);
+
 /// The case split on the variant of the enum value `self_snap`, of the
 /// conjunction of `field` over the fields of each variant. The first variant
 /// holds when no other is selected.
 fn variant_case_split<'vir, 'tcx>(
     vcx: &'vir vir::VirCtxt<'tcx>,
-    snap_to_discr_snap: vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+    (snap_to_discr_snap, shallow_snap_to_discr_snap): DiscrFns<'vir>,
     self_snap: vir::ExprCSnap<'vir>,
     variants: &Variants<'vir>,
     field: impl Fn(vir::ExprSnap<'vir>, IndirectPredicate<'vir>) -> vir::ExprBool<'vir>,
 ) -> vir::ExprBool<'vir> {
-    let self_discr = snap_to_discr_snap.call()(self_snap);
+    let self_discr = match shallow_snap_to_discr_snap {
+        Some((discr, shallow_ty)) if vir::HasType::ty(self_snap) == shallow_ty => {
+            discr.call()(self_snap)
+        }
+        _ => snap_to_discr_snap.call()(self_snap),
+    };
     let variant_conjs: Vec<_> = variants
         .iter()
         .map(|(discr, fields)| {
@@ -213,12 +229,9 @@ impl TaskEncoder for IndirectPredicatesEnc {
                             vir::TYPE_BOOL,
                             Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
                                 let addr = ref_domain.deref_access(self_expr.downcast_ty());
-                                let referent = inner_impure.ref_to_snap(addr);
-                                vcx.mk_eq_expr(
-                                    referent,
-                                    vcx.mk_labelled_old_expr(referent, Some(label)),
-                                )
-                                .kind
+                                let referent = inner_impure.ref_to_shallow_snap(addr);
+                                vcx.mk_eq_expr(referent, vcx.mk_labelled_old_expr(referent, label))
+                                    .kind
                             }),
                         );
                         predicates.push(IndirectPredicate {
@@ -235,8 +248,12 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         let inner_indirect =
                             deps.require_dep::<IndirectPredicatesEnc>(new_projection)?;
                         let referent_snap = move |self_expr: ExprInput<'vir>| {
-                            let inner_snap = inner_impure
-                                .ref_to_snap(ref_domain.deref_access(self_expr.downcast_ty()));
+                            // Only addresses are read, which the shallow
+                            // snapshot has without the permission behind the
+                            // reference.
+                            let inner_snap = inner_impure.ref_to_shallow_snap(
+                                ref_domain.deref_access(self_expr.downcast_ty()),
+                            );
                             ref_domain.cast_to_caller_ctx(inner_snap.downcast_ty())
                         };
                         predicates.extend(inner_indirect.predicates.into_iter().map(|inner| {
@@ -291,7 +308,10 @@ impl TaskEncoder for IndirectPredicatesEnc {
                     }
                 }
                 TySpecifics::EnumLike(data) => {
-                    let snap_to_discr_snap = data.data.1.snap_to_discr_snap;
+                    let discr_fns = (
+                        data.data.1.snap_to_discr_snap,
+                        data.data.1.shallow_snap_to_discr_snap,
+                    );
 
                     let variant_preds = data
                         .variants
@@ -314,7 +334,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                             move |vcx, self_expr: vir::ExprGenSnap<_, _>| {
                                 variant_case_split(
                                     vcx,
-                                    snap_to_discr_snap,
+                                    discr_fns,
                                     self_expr.downcast_ty(),
                                     &variant_preds,
                                     |field_snap, inner| inner.application.reify(vcx, field_snap),
@@ -329,7 +349,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
                             variant_case_split(
                                 vcx,
-                                snap_to_discr_snap,
+                                discr_fns,
                                 self_expr.downcast_ty(),
                                 &variant_preds,
                                 |field_snap, inner| inner.unchanged.reify(vcx, (field_snap, label)),

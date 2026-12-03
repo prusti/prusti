@@ -76,6 +76,7 @@ impl<'tcx> RustTyDecomposition<'tcx> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::None,
             user_level: false,
+            construct_deep_snapshot: false,
         };
         let specifics = TySpecifics::Param(RustParamData::Generic);
         TyData::<RustTyDatas>::new(data, specifics).alloc()
@@ -276,6 +277,7 @@ pub struct RustTyData<'tcx> {
     /// rustc or the encoding adds, which the simplifier may fold away (see
     /// `add_user_adt`).
     pub user_level: bool,
+    pub construct_deep_snapshot: bool,
 }
 
 /// Which of the sizedness traits (`Sized`, `MetaSized`, `PointeeSized`) the
@@ -440,8 +442,62 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
                 ty::TyKind::Array(..) | ty::TyKind::Slice(_) => true,
                 _ => false,
             },
+            construct_deep_snapshot: Self::construct_deep_snapshot(ty),
         };
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)
+    }
+
+    /// Whether the deep snapshot of `ty` can differ from its shallow one, i.e.
+    /// whether it can hold the value behind a mutable reference.
+    fn construct_deep_snapshot(ty: ty::Ty<'tcx>) -> bool {
+        let tcx = vir::with_vcx(|vcx| vcx.tcx());
+        match ty.kind() {
+            ty::TyKind::Ref(_, _, ty::Mutability::Mut) => true,
+            ty::TyKind::Adt(adt, _) => Self::adt_constructs_deep_snapshot(tcx, ty, *adt),
+            _ => false,
+        }
+    }
+
+    /// An ADT is encoded once over its generic parameters, whose snapshots
+    /// are shallow, so only its fields of other types can hold the value
+    /// behind a mutable reference. The deep snapshot's precondition holds the
+    /// referents for the ADT's own lifetimes (see
+    /// `PredicateBuilder::indirect_deep_pres`), which follow every field that
+    /// mentions such a lifetime. So that these are finite and are all the
+    /// deep snapshot needs, nested mutable references are not supported yet:
+    /// the ADT constructs a deep snapshot only if its mutable references are
+    /// fields of their own, with one of its lifetimes and a referent without
+    /// lifetimes, and its other fields mention lifetimes only in shared
+    /// references.
+    fn adt_constructs_deep_snapshot(
+        tcx: ty::TyCtxt<'tcx>,
+        ty: ty::Ty<'tcx>,
+        adt: ty::AdtDef<'tcx>,
+    ) -> bool {
+        // An opaque type's predicate abstracts everything it owns, including
+        // the referents of its mutable references (it has no indirect
+        // predicates), so its snapshot already is the deep one.
+        if TySpecifics::is_opaque_adt(tcx, ty, adt) {
+            return false;
+        }
+        let has_lifetimes = |ty: ty::Ty<'tcx>| ty.walk().any(|arg| arg.as_region().is_some());
+        let identity = ty::GenericArgs::identity_for_item(tcx, adt.did());
+        let mut has_mut_ref = false;
+        for field in adt.all_fields() {
+            let field_ty = field.ty(tcx, identity).skip_normalization();
+            match field_ty.kind() {
+                ty::TyKind::Ref(region, referent, ty::Mutability::Mut)
+                    if matches!(region.kind(), ty::RegionKind::ReEarlyParam(_))
+                        && !has_lifetimes(*referent) =>
+                {
+                    has_mut_ref = true
+                }
+                ty::TyKind::Ref(_, _, ty::Mutability::Not) => (),
+                _ if !has_lifetimes(field_ty) => (),
+                _ => return false,
+            }
+        }
+        has_mut_ref
     }
 
     fn from_prim_ty(ty: ty::Ty<'tcx>) -> RustTyDecomposition<'tcx> {
@@ -454,6 +510,7 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::from_ty(ty),
             user_level: false,
+            construct_deep_snapshot: false,
         };
         let specifics = TySpecifics::from_prim_ty(ty);
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)
@@ -636,12 +693,15 @@ impl<'tcx> TySpecifics<'tcx, RustTyDatas> {
         if ty.is_primitive() {
             return Self::from_prim_ty(ty);
         }
-        if crate::encoders::is_type_trusted(ty) {
-            return TySpecifics::mk_opaque(());
-        }
-
         match ty.kind() {
-            ty::TyKind::Adt(adt, _) => Self::from_adt(*adt),
+            ty::TyKind::Adt(adt, _) => {
+                let tcx = vir::with_vcx(|vcx| vcx.tcx());
+                if Self::is_opaque_adt(tcx, ty, *adt) {
+                    TySpecifics::mk_opaque(())
+                } else {
+                    Self::from_adt(*adt)
+                }
+            }
             ty::TyKind::Tuple(args) => {
                 let fields = args
                     .iter()
@@ -747,17 +807,20 @@ impl<'tcx> TySpecifics<'tcx, RustTyDatas> {
         TySpecifics::mk_primitive(ty)
     }
 
+    /// Whether the ADT `ty` (of definition `adt`) is encoded as an opaque type.
+    fn is_opaque_adt(tcx: ty::TyCtxt<'tcx>, ty: ty::Ty<'tcx>, adt: ty::AdtDef<'tcx>) -> bool {
+        // `DynMetadata<dyn Trait>` is the metadata of a `&dyn`/`*dyn`
+        // wide pointer. We never reason about vtable contents, so encode it
+        // as an opaque snapshot rather than recursing into its `Foreign`
+        // `VTable` field (which has no `ty_name`).
+        crate::encoders::is_type_trusted(ty)
+            || tcx.lang_items().get(LangItem::DynMetadata) == Some(adt.did())
+            || adt.is_union() // TODO: Add Union support
+    }
+
+    /// The specifics of an ADT that is not opaque (see `is_opaque_adt`).
     fn from_adt(adt: ty::AdtDef<'tcx>) -> Self {
-        if vir::with_vcx(|vcx| vcx.tcx().lang_items().get(LangItem::DynMetadata) == Some(adt.did()))
-        {
-            // `DynMetadata<dyn Trait>` is the metadata of a `&dyn`/`*dyn`
-            // wide pointer. We never reason about vtable contents, so encode it
-            // as an opaque snapshot rather than recursing into its `Foreign`
-            // `VTable` field (which has no `ty_name`).
-            TySpecifics::mk_opaque(())
-        } else if vir::with_vcx(|vcx| {
-            EnvQuery::new(vcx.tcx()).is_adt_in_crate(adt, "prusti_contracts")
-        }) {
+        if vir::with_vcx(|vcx| EnvQuery::new(vcx.tcx()).is_adt_in_crate(adt, "prusti_contracts")) {
             match adt.non_enum_variant().name.to_string().as_str() {
                 "Int" => Self::Builtin(RustBuiltinData::Int),
                 "Real" => Self::Builtin(RustBuiltinData::Real),
@@ -806,10 +869,7 @@ impl<'tcx> TySpecifics<'tcx, RustTyDatas> {
                     let data = Self::from_enum(adt);
                     Self::EnumLike(data)
                 }
-                ty::AdtKind::Union => {
-                    // TODO: add union support
-                    Self::mk_opaque(())
-                }
+                ty::AdtKind::Union => unreachable!("unions are opaque"),
             }
         }
     }
