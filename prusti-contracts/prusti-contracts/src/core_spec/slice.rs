@@ -28,6 +28,7 @@ impl<T> [T] {
 
     #[trusted]
     #[ensures(result.len() == self.len())]
+    #[ensures(forall(|x: usize| x < old(self.len()) ==> result[x] === self[x], triggers=[(core::ops::Index::index(&result, x),)]))]
     fn to_vec(&self) -> Vec<T> where T: Clone;
 }
 
