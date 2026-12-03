@@ -480,6 +480,9 @@ impl TaskEncoder for TraitFnEnc {
                 }));
 
                 if is_pure {
+                    // Pure code cannot change what the arguments point to (cf.
+                    // `MethodEnc`).
+                    stub_posts.extend(wands.unchanged_input_posts(vcx, &local_defs, deps));
                     // The result of a pure trait method is the pure stub's
                     // application (cf. the same tie in `MethodEnc`).
                     let pure_func = deps.require_dep::<FunctionCallEnc>(

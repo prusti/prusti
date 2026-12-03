@@ -131,7 +131,11 @@ impl<'vir: 'a, 'a, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                 for predicate in &indirect.predicates {
                     inv.push(predicate.application.reify(self.vcx, snap));
                     if pinned {
-                        inv.push(predicate.unchanged.reify(self.vcx, (snap, entry_label)));
+                        inv.push(
+                            predicate
+                                .unchanged
+                                .reify(self.vcx, (snap, Some(entry_label))),
+                        );
                     }
                 }
             }
