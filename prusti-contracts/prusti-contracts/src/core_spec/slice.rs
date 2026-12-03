@@ -1,7 +1,7 @@
 use crate::*;
 
-use core::slice::SliceIndex;
 use alloc::vec::Vec;
+use core::slice::SliceIndex;
 
 #[extern_spec]
 impl<T> [T] {
@@ -29,7 +29,9 @@ impl<T> [T] {
     #[trusted]
     #[ensures(result.len() == self.len())]
     #[ensures(forall(|x: usize| x < old(self.len()) ==> result[x] === self[x], triggers=[(core::ops::Index::index(&result, x),)]))]
-    fn to_vec(&self) -> Vec<T> where T: Clone;
+    fn to_vec(&self) -> Vec<T>
+    where
+        T: Clone;
 }
 
 /// Whether the slice index `index` addresses position `pos`. Uninterpreted;
