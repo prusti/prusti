@@ -19,7 +19,11 @@ impl<T> [T] {
     #[requires(mid <= self.len())]
     #[ensures(result.0.len() == mid)]
     #[ensures(result.1.len() == old(self.len()) - mid)]
+    #[ensures(forall(|x: usize| x < mid ==> old(&self[x]) === &(result.0)[x]))]
+    #[ensures(forall(|x: usize| x < old(self.len()) - mid ==> old(&self[x + mid]) === &(result.1)[x]))]
     #[after_expiry(self.len() == old(self.len()))]
+    #[after_expiry(forall(|x: usize| x < mid ==> &self[x] === before_expiry(&(result.0)[x])))]
+    #[after_expiry(forall(|x: usize| x < old(self.len()) - mid ==> &self[x + mid] === before_expiry(&(result.1)[x])))]
     fn split_at_mut(&mut self, mid: usize) -> (&mut [T], &mut [T]);
 
     #[trusted]
