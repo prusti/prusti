@@ -5,7 +5,9 @@ use crate::encoders::{
     ty::{
         RustTyDecomposition,
         generics::{GArgs, GArgsTyEnc, GParams, GenericParamsEnc},
-        indirect::{IndirectPredicatesEnc, projection_for_generalized_idx},
+        indirect::{
+            IndirectPredicatesEnc, IndirectPredicatesEncOutputRef, projection_for_generalized_idx,
+        },
     },
 };
 use pcg::borrow_pcg::{
@@ -182,6 +184,25 @@ impl<'vir> WandEncOutput<'vir> {
         }
     }
 
+    /// The indirect predicates of the given node, or `None` if its lifetime
+    /// projection does not exist.
+    fn indirect_predicates_for_function_shape_node(
+        &self,
+        vcx: &'vir vir::VirCtxt<'vir>,
+        deps: &mut TaskEncoderDependencies<'vir, impl TaskEncoder>,
+        g: FunctionShapeNode<Generalized>,
+        call_ctx: WandCallContext<'vir>,
+    ) -> Option<IndirectPredicatesEncOutputRef<'vir>> {
+        let arg_ty = g.ty(self.fn_sig(vcx, call_ctx));
+        let decomp = RustTyDecomposition::from_ty(arg_ty, self.g_params(vcx, call_ctx));
+        let region_proj =
+            projection_for_generalized_idx(arg_ty, g.region_idx(), decomp, vcx.tcx())?;
+        Some(
+            deps.require_dep::<IndirectPredicatesEnc>(region_proj)
+                .unwrap(),
+        )
+    }
+
     /// The (unreified) predicates associated with the given node, or `None` if
     /// there are no resources associated with it.
     #[allow(clippy::type_complexity)]
@@ -192,13 +213,8 @@ impl<'vir> WandEncOutput<'vir> {
         g: FunctionShapeNode<Generalized>,
         call_ctx: WandCallContext<'vir>,
     ) -> Option<Vec<vir::ExprGenBool<'vir, vir::ExprSnap<'vir>, vir::ExprKind<'vir>>>> {
-        let arg_ty = g.ty(self.fn_sig(vcx, call_ctx));
-        let decomp = RustTyDecomposition::from_ty(arg_ty, self.g_params(vcx, call_ctx));
-        let region_proj =
-            projection_for_generalized_idx(arg_ty, g.region_idx(), decomp, vcx.tcx())?;
-        let predicates = deps
-            .require_dep::<IndirectPredicatesEnc>(region_proj)
-            .unwrap()
+        let predicates = self
+            .indirect_predicates_for_function_shape_node(vcx, deps, g, call_ctx)?
             .applications()
             .collect::<Vec<_>>();
         (!predicates.is_empty()).then_some(predicates)
@@ -264,6 +280,30 @@ impl<'vir> WandEncOutput<'vir> {
             .into_iter();
 
         unblocked_input_posts.chain(self.indirect_output_posts(vcx, local_defs, deps))
+    }
+
+    /// That what the arguments point to, except what the result borrows, has
+    /// the value it had before the call, for the method of a function that
+    /// cannot change it (a pure function). These read the permissions that
+    /// `indirect_pres` and `indirect_posts` give.
+    pub fn unchanged_input_posts<'a, E: TaskEncoder>(
+        &'a self,
+        vcx: &'vir vir::VirCtxt<'vir>,
+        local_defs: &'a MirLocalDefEncOutput<'vir>,
+        deps: &'a mut TaskEncoderDependencies<'vir, E>,
+    ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
+        use vir::Reify;
+        self.inputs()
+            .filter(|i| !self.blocked_inputs().contains(i))
+            .flat_map(|lp| {
+                let snap = vcx.mk_old_expr(local_defs[lp.mir_local()].impure_shallow_snap);
+                self.indirect_predicates_for_function_shape_node(vcx, deps, lp.into(), None)
+                    .into_iter()
+                    .flat_map(|indirect| indirect.predicates)
+                    .map(move |predicate| predicate.unchanged.reify(vcx, (snap, None)))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 
     /// The part of `indirect_posts` for what the result points to.

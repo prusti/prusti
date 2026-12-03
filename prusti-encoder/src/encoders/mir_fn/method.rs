@@ -262,6 +262,26 @@ impl TaskEncoder for MethodEnc {
                         .resolve_trait_calls(false),
                     span,
                 )?;
+                // Pure code cannot change what the arguments point to. Only a
+                // body that is not supported as pure code can, and that is
+                // already reported.
+                let name = vcx.tcx().def_path_str(def_id);
+                posts.extend(vcx.with_span(span, |vcx| {
+                    vcx.add_error_taint(pure_func.body_taint());
+                    vcx.handle_error("postcondition.violated:assertion.false", move |_| {
+                        Some(vec![PrustiError::verification(
+                            format!(
+                                "pure function `{name}` might change what its arguments \
+                                 point to, which a pure function must not"
+                            ),
+                            span.into(),
+                        )])
+                    });
+                    wands
+                        .unchanged_input_posts(vcx, &arg_defs, deps)
+                        .map(|post| post.realloc_span())
+                        .collect::<Vec<_>>()
+                }));
                 let arg_snaps = (1..arg_count)
                     .map(mir::Local::from)
                     .map(|arg_idx| vcx.mk_old_expr(arg_defs[arg_idx].impure_snap))

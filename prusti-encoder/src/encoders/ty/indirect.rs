@@ -50,8 +50,9 @@ pub struct IndirectPredicatesEnc;
 
 type ExprInput<'vir> = vir::ExprSnap<'vir>;
 type ExprOutput<'vir> = vir::ExprGenBool<'vir, ExprInput<'vir>, vir::ExprKind<'vir>>;
-/// The snapshot of the place whose lifetime projection it is, and a label.
-type UnchangedInput<'vir> = (ExprInput<'vir>, vir::CfgBlockLabelData<'vir>);
+/// The snapshot of the place whose lifetime projection it is, and a label, or
+/// `None` for the pre-state of the enclosing method.
+type UnchangedInput<'vir> = (ExprInput<'vir>, Option<vir::CfgBlockLabelData<'vir>>);
 type UnchangedOutput<'vir> = vir::ExprGenBool<'vir, UnchangedInput<'vir>, vir::ExprKind<'vir>>;
 
 /// The indirect predicates of a lifetime projection, as functions of the
@@ -229,11 +230,8 @@ impl TaskEncoder for IndirectPredicatesEnc {
                             Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
                                 let addr = ref_domain.deref_access(self_expr.downcast_ty());
                                 let referent = inner_impure.ref_to_shallow_snap(addr);
-                                vcx.mk_eq_expr(
-                                    referent,
-                                    vcx.mk_labelled_old_expr(referent, Some(label)),
-                                )
-                                .kind
+                                vcx.mk_eq_expr(referent, vcx.mk_labelled_old_expr(referent, label))
+                                    .kind
                             }),
                         );
                         predicates.push(IndirectPredicate {
