@@ -1,13 +1,7 @@
 use std::ops::Deref;
 
 use prusti_interface::environment::EnvQuery;
-use prusti_rustc_interface::{
-    abi,
-    hir::attrs::LangItem,
-    index,
-    middle::ty,
-    span::{def_id::DefId, symbol},
-};
+use prusti_rustc_interface::{abi, hir::attrs::LangItem, index, middle::ty, span::symbol};
 
 use super::{
     data::*,
@@ -457,55 +451,53 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
     /// whether it can hold the value behind a mutable reference.
     fn construct_deep_snapshot(ty: ty::Ty<'tcx>) -> bool {
         let tcx = vir::with_vcx(|vcx| vcx.tcx());
-        let ty::TyKind::Adt(adt, _) = ty.kind() else {
-            return Self::ty_constructs_deep_snapshot(tcx, ty, &mut Vec::new());
-        };
-        Self::adt_constructs_deep_snapshot(tcx, ty, *adt, &mut Vec::new())
-    }
-
-    /// See `construct_deep_snapshot`. `visited` are the ADTs already being
-    /// looked at.
-    fn ty_constructs_deep_snapshot(
-        tcx: ty::TyCtxt<'tcx>,
-        ty: ty::Ty<'tcx>,
-        visited: &mut Vec<DefId>,
-    ) -> bool {
         match ty.kind() {
             ty::TyKind::Ref(_, _, ty::Mutability::Mut) => true,
-            ty::TyKind::Adt(adt, _) => Self::adt_constructs_deep_snapshot(tcx, ty, *adt, visited),
+            ty::TyKind::Adt(adt, _) => Self::adt_constructs_deep_snapshot(tcx, ty, *adt),
             _ => false,
         }
     }
 
     /// An ADT is encoded once over its generic parameters, whose snapshots
     /// are shallow, so only its fields of other types can hold the value
-    /// behind a mutable reference.
+    /// behind a mutable reference. The deep snapshot's precondition holds the
+    /// referents for the ADT's own lifetimes (see
+    /// `PredicateBuilder::indirect_deep_pres`), which follow every field that
+    /// mentions such a lifetime. So that these are finite and are all the
+    /// deep snapshot needs, nested mutable references are not supported yet:
+    /// the ADT constructs a deep snapshot only if its mutable references are
+    /// fields of their own, with one of its lifetimes and a referent without
+    /// lifetimes, and its other fields mention lifetimes only in shared
+    /// references.
     fn adt_constructs_deep_snapshot(
         tcx: ty::TyCtxt<'tcx>,
         ty: ty::Ty<'tcx>,
         adt: ty::AdtDef<'tcx>,
-        visited: &mut Vec<DefId>,
     ) -> bool {
         // An opaque type's predicate abstracts everything it owns, including
         // the referents of its mutable references (it has no indirect
         // predicates), so its snapshot already is the deep one.
-        if TySpecifics::is_opaque_adt(tcx, ty, adt) || visited.contains(&adt.did()) {
+        if TySpecifics::is_opaque_adt(tcx, ty, adt) {
             return false;
         }
-        visited.push(adt.did());
-        // The permissions to the referents are those of the type's lifetimes
-        // (see `PredicateBuilder::indirect_deep_pres`).
-        let has_lifetime = tcx
-            .generics_of(adt.did())
-            .own_params
-            .iter()
-            .any(|param| matches!(param.kind, ty::GenericParamDefKind::Lifetime));
+        let has_lifetimes = |ty: ty::Ty<'tcx>| ty.walk().any(|arg| arg.as_region().is_some());
         let identity = ty::GenericArgs::identity_for_item(tcx, adt.did());
-        has_lifetime
-            && adt.all_fields().any(|field| {
-                let field_ty = field.ty(tcx, identity).skip_normalization();
-                Self::ty_constructs_deep_snapshot(tcx, field_ty, visited)
-            })
+        let mut has_mut_ref = false;
+        for field in adt.all_fields() {
+            let field_ty = field.ty(tcx, identity).skip_normalization();
+            match field_ty.kind() {
+                ty::TyKind::Ref(region, referent, ty::Mutability::Mut)
+                    if matches!(region.kind(), ty::RegionKind::ReEarlyParam(_))
+                        && !has_lifetimes(*referent) =>
+                {
+                    has_mut_ref = true
+                }
+                ty::TyKind::Ref(_, _, ty::Mutability::Not) => (),
+                _ if !has_lifetimes(field_ty) => (),
+                _ => return false,
+            }
+        }
+        has_mut_ref
     }
 
     fn from_prim_ty(ty: ty::Ty<'tcx>) -> RustTyDecomposition<'tcx> {

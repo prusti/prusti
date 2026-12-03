@@ -389,9 +389,22 @@ impl TaskEncoder for TraitFnEnc {
                 ));
             }
 
-            // The method stub, for calls in impure code.
+            // The method stub, for calls in impure code. Like a regular
+            // method, it takes (and returns) what the arguments and the result
+            // point to, and the wands that give back what the result borrows.
+            // Without its wands it has no sound contract, so it is not emitted;
+            // the failure is reported at the impls' methods and at each call
+            // (see `MethodCallEnc`), and the rest of the trait function does
+            // not depend on it.
+            let wands = match deps.require_dep::<WandEnc>(WandEncTask {
+                data: FunctionData::new(def_id),
+            }) {
+                Ok(wands) => Some(wands),
+                Err(err @ EncodeFullError::AlreadyEncoded) => return Err(err),
+                Err(_) => None,
+            };
             let wand_pledges;
-            {
+            if let Some(wands) = wands {
                 let mut stub_pres = Vec::new();
                 let mut stub_posts = Vec::new();
                 let mut args = Vec::with_capacity(arg_count + item_params.count());
@@ -403,13 +416,8 @@ impl TaskEncoder for TraitFnEnc {
                     }
                 }
                 stub_posts.push(local_defs[mir::RETURN_PLACE].impure_pred);
-                // Like a regular method, the stub takes (and returns) what the
-                // arguments and the result point to, and the wands that give
-                // back what the result borrows. The deep snapshots passed to
-                // the pre- and postcondition functions below read it.
-                let wands = deps.require_dep::<WandEnc>(WandEncTask {
-                    data: FunctionData::new(def_id),
-                })?;
+                // The deep snapshots passed to the pre- and postcondition
+                // functions below read what the wands' resources hold.
                 stub_pres.extend(wands.indirect_pres(vcx, &local_defs, deps));
                 stub_posts.extend(wands.indirect_posts(vcx, &local_defs, deps));
                 // The wands carry the pledge of a call through the trait in
@@ -502,6 +510,8 @@ impl TaskEncoder for TraitFnEnc {
                     vcx.alloc_slice(&stub_posts),
                     None,
                 ));
+            } else {
+                wand_pledges = WandPledges::Replaced(None);
             }
 
             let trait_domain = vcx.mk_domain(
