@@ -11,7 +11,8 @@ trait T {
     #[ensures(*x == old(*x) + 1)]
     fn inc<'a>(&self, x: &'a mut i32) -> &'a mut i32;
 
-    // The value behind a mutable reference inside an argument is not tracked.
+    // The value behind a mutable reference inside an argument is the one
+    // after the call, not the one before it.
     #[ensures(*s.r == 5)]
     fn set(&self, s: S<'_>);
 }
@@ -40,6 +41,36 @@ impl Pick for Wrong {
     fn pick<'a>(&self, _x: &'a mut i32, y: &'a mut i32) -> &'a mut i32 {
         y
     }
+}
+
+// The pledge on the referent of a struct result gives back the value just
+// before the borrow expires, not an arbitrary one.
+pub struct R<'a> {
+    r: &'a mut i32,
+    k: i32,
+}
+
+pub trait Mk {
+    #[ensures(*result.r == old(*x))]
+    #[after_expiry(*x == before_expiry(*result.r))]
+    fn mk<'a>(&self, x: &'a mut i32) -> R<'a>;
+}
+
+pub struct M;
+
+impl Mk for M {
+    fn mk<'a>(&self, x: &'a mut i32) -> R<'a> {
+        R { r: x, k: 7 }
+    }
+}
+
+pub fn struct_pledge() {
+    let mut a = 4;
+    {
+        let s = M.mk(&mut a);
+        *s.r = 5;
+    }
+    prusti_assert!(a == 4); //~ ERROR: the asserted expression might not hold
 }
 
 fn main() {}

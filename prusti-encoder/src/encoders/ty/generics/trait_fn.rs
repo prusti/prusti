@@ -423,24 +423,17 @@ impl TaskEncoder for TraitFnEnc {
                 // The wands carry the pledge of a call through the trait in
                 // place of the function's own, which only its default body, if
                 // any, establishes: the impl a call resolves to is unknown. It
-                // refers to a single expiry, so it needs a single wand, and only
-                // the trait's pledges without an expiry obligation constrain it
-                // (see `MirSpecEncOutput::trait_pledges`).
+                // refers to a single expiry, so it needs a single wand. It is
+                // attached even if the trait has no pledges, since the impls'
+                // own pledges constrain it too (see `TraitImplItemEnc`).
                 let trait_pledge = match wands.viper_wands().as_slice() {
-                    [wand]
-                        if spec
-                            .pledges
-                            .iter()
-                            .any(|pledge| pledge.expiry_obligation.is_none()) =>
-                    {
-                        Some(trait_pledge(
-                            vcx,
-                            deps,
-                            def_id,
-                            pledge_func,
-                            &wand.given_back(),
-                        )?)
-                    }
+                    [wand] => Some(trait_pledge(
+                        vcx,
+                        deps,
+                        def_id,
+                        pledge_func,
+                        &wand.given_back(),
+                    )?),
                     _ => None,
                 };
                 wand_pledges = WandPledges::Replaced(trait_pledge);
@@ -534,7 +527,7 @@ impl TaskEncoder for TraitFnEnc {
 /// later state (after the call, or when a borrow of the result expires) is
 /// obtained from its snapshot in an earlier state, for the specifications
 /// over two states in the trait's axioms.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum LaterSnap<'vir> {
     /// The type holds no value behind a mutable reference (it constructs no
     /// deep snapshot), so the snapshot does not change.
@@ -549,10 +542,32 @@ pub(crate) enum LaterSnap<'vir> {
         referent_ty: TyUseImpure<'vir>,
         at_lhs: bool,
     },
-    /// Unknown: the referent is not held then (e.g. it is borrowed by the
-    /// result), or the mutable references are inside another type (e.g. a
-    /// struct), whose deep snapshot is not rebuilt.
-    Unknown,
+    /// A struct whose referents are held then, built from its fields in the
+    /// later state. Its mutable references are fields of their own (see
+    /// `RustTyData::construct_deep_snapshot`), so each field is either
+    /// `Rebuilt` or `Unchanged`.
+    Struct {
+        ty: TyUsePure<'vir>,
+        fields: Vec<LaterSnap<'vir>>,
+    },
+    /// Unknown, except outside the values behind mutable references, which
+    /// do not change: the referents are not held then (e.g. they are borrowed
+    /// by the result), or the type is an enum, whose deep snapshot is not
+    /// rebuilt. `to_shallow` converts the deep snapshot into the shallow one.
+    Unknown {
+        to_shallow: FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+    },
+}
+
+/// The value of an argument (or the result) in a later state (see
+/// `LaterSnap`).
+pub(crate) enum LaterValue<'vir, Curr, Next> {
+    Known(vir::ExprGenSnap<'vir, Curr, Next>),
+    /// Unknown, except that it has the same shallow snapshot as `earlier`.
+    Unknown {
+        earlier: vir::ExprGenSnap<'vir, Curr, Next>,
+        to_shallow: FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+    },
 }
 
 impl<'vir> LaterSnap<'vir> {
@@ -569,8 +584,38 @@ impl<'vir> LaterSnap<'vir> {
         if !decomp.ty.construct_deep_snapshot {
             return Ok(Self::Unchanged);
         }
-        if !held || !matches!(ty.kind(), ty::TyKind::Ref(.., ty::Mutability::Mut)) {
-            return Ok(Self::Unknown);
+        let unknown = |deps: &mut TaskEncoderDependencies<'vir, E>| {
+            Ok(Self::Unknown {
+                to_shallow: deps
+                    .require_ref::<TyUsePureEnc>(decomp)?
+                    .to_shallow
+                    .unwrap(),
+            })
+        };
+        if !held {
+            return unknown(deps);
+        }
+        if let ty::TyKind::Adt(adt, args) = ty.kind() {
+            if !adt.is_struct() {
+                return unknown(deps);
+            }
+            let tcx = vir::with_vcx(|vcx| vcx.tcx());
+            let fields = adt
+                .non_enum_variant()
+                .fields
+                .iter()
+                .map(|field| {
+                    let field_ty = field.ty(tcx, args).skip_normalization();
+                    Self::new(deps, field_ty, def_id, held, at_lhs)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(Self::Struct {
+                ty: deps.require_dep::<TyUsePureEnc>(decomp)?,
+                fields,
+            });
+        }
+        if !matches!(ty.kind(), ty::TyKind::Ref(.., ty::Mutability::Mut)) {
+            return unknown(deps);
         }
         let inner = decomp.ty.expect_mutref();
         let normalized = inner
@@ -587,14 +632,13 @@ impl<'vir> LaterSnap<'vir> {
         })
     }
 
-    /// The value in the later state, given the snapshot `earlier`; `None` if
-    /// it is unknown.
+    /// The value in the later state, given the snapshot `earlier`.
     pub(crate) fn snap<Curr, Next>(
         &self,
         earlier: vir::ExprGenSnap<'vir, Curr, Next>,
-    ) -> Option<vir::ExprGenSnap<'vir, Curr, Next>> {
+    ) -> LaterValue<'vir, Curr, Next> {
         match *self {
-            Self::Unchanged => Some(earlier),
+            Self::Unchanged => LaterValue::Known(earlier),
             Self::Rebuilt {
                 ref_ty,
                 referent_caster,
@@ -610,38 +654,70 @@ impl<'vir> LaterSnap<'vir> {
                     value = vcx.mk_old_lhs_expr(value);
                 }
                 let value = referent_caster.cast_to_caller_ctx(value);
-                Some(ref_ty.prim_to_snap(addr, metadata, value).upcast_ty())
+                LaterValue::Known(ref_ty.prim_to_snap(addr, metadata, value).upcast_ty())
             }),
-            Self::Unknown => None,
+            Self::Struct { ty, ref fields } => {
+                let ty = ty.expect_structlike();
+                let earlier = earlier.downcast_ty();
+                let snaps = ty
+                    .fields
+                    .iter()
+                    .zip(fields)
+                    .map(
+                        |(accessor, field)| match field.snap(accessor.read(earlier)) {
+                            LaterValue::Known(snap) => snap,
+                            LaterValue::Unknown { .. } => {
+                                unreachable!(
+                                    "the field of a struct with a deep snapshot is unknown"
+                                )
+                            }
+                        },
+                    )
+                    .collect();
+                LaterValue::Known(ty.field_snaps_to_snap(snaps).upcast_ty())
+            }
+            Self::Unknown { to_shallow } => LaterValue::Unknown {
+                earlier,
+                to_shallow,
+            },
         }
     }
 }
 
-/// `f(values)`, where each unknown value (`None`) is a fresh, unconstrained
-/// one: a variable, named after the given declaration, bound by an
-/// existential quantifier. Nothing is known about it, so a specification
-/// constraining it cannot contradict anything.
+/// `f(values)`, where each unknown value is a fresh one: a variable, named
+/// after the given declaration, bound by an existential quantifier. It is
+/// only constrained to agree with its earlier value outside the values behind
+/// mutable references, which is all that is known about it, so a
+/// specification constraining it cannot contradict anything.
 pub(crate) fn with_unknowns<'vir, Curr: 'vir, Next: 'vir>(
     vcx: &'vir vir::VirCtxt<'vir>,
-    values: &[(
-        Option<vir::ExprGenSnap<'vir, Curr, Next>>,
-        vir::LocalDeclSnap<'vir>,
-    )],
+    values: &[(LaterValue<'vir, Curr, Next>, vir::LocalDeclSnap<'vir>)],
     f: impl FnOnce(&[vir::ExprGenSnap<'vir, Curr, Next>]) -> vir::ExprGenBool<'vir, Curr, Next>,
 ) -> vir::ExprGenBool<'vir, Curr, Next> {
     let mut unknowns = Vec::new();
+    let mut constraints = Vec::new();
     let values = values
         .iter()
-        .map(|(value, decl)| {
-            value.unwrap_or_else(|| {
+        .map(|(value, decl)| match *value {
+            LaterValue::Known(value) => value,
+            LaterValue::Unknown {
+                earlier,
+                to_shallow,
+            } => {
                 let name = vir::vir_format!(vcx, "{}_unknown", decl.name);
                 let unknown = vcx.mk_local_decl(name, decl.ty());
                 unknowns.push(unknown);
-                vcx.mk_local_ex(unknown)
-            })
+                let unknown = vcx.mk_local_ex(unknown);
+                constraints.push(vcx.mk_eq_expr(
+                    to_shallow.call()(unknown.downcast_ty()),
+                    to_shallow.call()(earlier.downcast_ty()),
+                ));
+                unknown
+            }
         })
         .collect::<Vec<_>>();
-    vcx.mk_exists_expr(vcx.alloc_slice(&unknowns), &[], f(&values))
+    let body = vcx.mk_conj(&[vcx.mk_conj(&constraints), f(&values)]);
+    vcx.mk_exists_expr(vcx.alloc_slice(&unknowns), &[], body)
 }
 
 /// The pledge of a call through the trait function `def_id`, for its wand

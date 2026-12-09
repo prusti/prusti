@@ -219,11 +219,23 @@ pub fn encode_all_in_crate<'tcx>(tcx: ty::TyCtxt<'tcx>) {
         match tcx.def_kind(def_id) {
             hir::def::DefKind::Trait => {
                 let _ = TraitEnc::encode(def_id.to_def_id(), false, tcx.def_span(def_id));
+                report_trait_pledge_obligation_errors(tcx, def_id.to_def_id());
             }
             hir::def::DefKind::Impl { of_trait: true } => {
                 let _ = TraitImplEnc::encode(def_id.to_def_id(), false, tcx.def_span(def_id));
+                report_trait_pledge_obligation_errors(tcx, def_id.to_def_id());
             }
             _ => (),
+        }
+    }
+}
+
+/// Report the unsupported expiry obligations of the methods of `def_id`, a
+/// trait or a trait impl (see `report_trait_pledge_obligation_error`).
+fn report_trait_pledge_obligation_errors(tcx: ty::TyCtxt<'_>, def_id: DefId) {
+    for item in tcx.associated_items(def_id).in_definition_order() {
+        if item.is_fn() {
+            crate::encoders::report_trait_pledge_obligation_error(item.def_id);
         }
     }
 }
