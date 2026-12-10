@@ -8,5 +8,3 @@ trait Pick {
         x
     }
 }
-
-fn main() {}

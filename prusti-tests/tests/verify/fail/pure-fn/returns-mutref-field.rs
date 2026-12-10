@@ -16,5 +16,3 @@ fn client(x: &mut i32) {
     let _t = pass(s);
     prusti_assert!(false); //~ ERROR: the asserted expression might not hold
 }
-
-fn main() {}

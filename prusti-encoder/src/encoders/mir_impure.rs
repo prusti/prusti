@@ -50,6 +50,7 @@ use crate::encoders::{
     ty::{
         RustFieldAddress, RustTyDecomposition, RustTySpecial,
         generics::GParams,
+        pure::SnapDepth,
         use_impure::TyUseImpure,
         use_pure::{TyUsePure, TyUsePureEnc},
     },
@@ -229,19 +230,6 @@ pub struct EncodedCall<'vir> {
     /// The pledges that the wands of the call carry (see
     /// `MethodCallEncOutput::wand_pledges`).
     pub wand_pledges: WandPledges<'vir>,
-}
-
-/// Which snapshot of a place to read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SnapDepth {
-    /// Includes the values behind the mutable references in the place. Used
-    /// where the value is observed, e.g. by a pure function or a spec.
-    Deep,
-    /// Only the addresses (and metadata) of the mutable references in the
-    /// place, like what the compiler copies. Used for a value that is
-    /// assigned, as `method_assign` sets the *shallow* snapshot of the
-    /// destination
-    Shallow,
 }
 
 struct EncodedRvalue<'vir> {
@@ -1301,7 +1289,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                 let (result, snap_val, _, ty_out) =
                     self.encode_place_with_snap_at_depth(Place::from(place), depth)?;
                 let tmp = self.new_tmp(match depth {
-                    SnapDepth::Deep => ty_out.deep_snapshot(),
+                    SnapDepth::Deep => ty_out.snapshot(),
                     SnapDepth::Shallow => ty_out.shallow_snapshot(),
                 });
                 self.stmt(self.vcx.mk_pure_assign_stmt(tmp, snap_val));
@@ -1348,7 +1336,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                 SnapDepth::Deep
             }
             // The statement's effect assigns the operands (or values built
-            // from them), see [SnapDepth::Shallow].
+            // from them), see `encode_place_with_snap_at_depth`.
             _ => SnapDepth::Shallow,
         };
         let mut snaps = FxHashMap::default();
@@ -1401,6 +1389,11 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         self.encode_place_with_snap_at_depth(place, SnapDepth::Deep)
     }
 
+    /// Like `encode_place_with_snap`, reading the snapshot of the given depth:
+    /// the deep one where the value is observed, e.g. by a pure function or a
+    /// spec, and the shallow one, like what the compiler copies, for a value
+    /// that is assigned, as `method_assign` sets the shallow snapshot of the
+    /// destination.
     fn encode_place_with_snap_at_depth(
         &mut self,
         place: Place<'vir>,

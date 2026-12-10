@@ -197,9 +197,9 @@ impl TaskEncoder for MirLocalDefEnc {
             let ref_local = vir::vir_format!(vcx, "_{}p", local.index());
             let snap_local = vir::vir_format!(vcx, "_{}s", local.index());
             let local = vcx.mk_local_decl(ref_local, vir::TYPE_REF);
-            let local_snap = vcx.mk_local_decl(snap_local, ty.deep_snapshot());
+            let local_snap = vcx.mk_local_decl(snap_local, ty.snapshot());
             let snap_later_local = vir::vir_format!(vcx, "{snap_local}_later");
-            let local_snap_later = vcx.mk_local_decl(snap_later_local, ty.deep_snapshot());
+            let local_snap_later = vcx.mk_local_decl(snap_later_local, ty.snapshot());
             let local_ex = vcx.mk_local_ex(local);
             let impure_snap = ty.ref_to_deep_snap(local_ex);
             let impure_shallow_snap = ty.ref_to_shallow_snap(local_ex);

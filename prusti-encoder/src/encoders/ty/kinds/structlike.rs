@@ -7,7 +7,8 @@ use crate::encoders::{
             ImpureTyDatas, PredicateBuilder, TyImpureEnc, TyImpureFieldData, TyImpureStructData,
         },
         pure::{
-            AdtBuilder, PureTyDatas, TyPureEnc, TyPureFieldData, TyPureFieldRef, TyPureStructData,
+            AdtBuilder, PureTyDatas, SnapDepth, TyPureEnc, TyPureFieldData, TyPureFieldRef,
+            TyPureStructData,
         },
         rust_ty::{RustFieldAddress, RustTySpecial},
         use_pure::TyUsePureEnc,
@@ -23,7 +24,7 @@ pub(crate) fn ty_pure<'vir>(
     builder: &mut AdtBuilder<'vir>,
 ) -> Result<StructData<'vir, PureTyDatas>, EncodeFullError<'vir, TyPureEnc>> {
     let data = ty_pure_variant("", None, task_key, data, deps, builder)?;
-    if builder.has_shallow() {
+    if builder.has_deep_snapshot() {
         builder.define_to_shallow(|_, snap| Some(variant_to_shallow(&data, snap)));
     }
     Ok(data)
@@ -39,14 +40,14 @@ pub(super) fn variant_to_shallow<'vir>(
         .fields
         .iter()
         .map(|field| {
-            let value = field.read.call()(snap);
+            let value = field.read.get(SnapDepth::Deep).call()(snap);
             match field.to_shallow {
                 Some(to_shallow) => to_shallow.call()(value.downcast_ty()).upcast_ty(),
                 None => value,
             }
         })
         .collect::<Vec<_>>();
-    data.data.field_snaps_to_shallow_snap.unwrap().call()(&fields)
+    data.data.field_snaps_to_snap.get(SnapDepth::Shallow).call()(&fields)
 }
 
 pub(super) fn ty_pure_variant<'vir>(
@@ -70,7 +71,7 @@ pub(super) fn ty_pure_variant<'vir>(
             .collect::<Vec<_>>(),
     );
     let (field_snaps_to_snap, des, field_snaps_to_shallow_snap, shallow_des) = if builder
-        .has_shallow()
+        .has_deep_snapshot()
     {
         let deep_field_tys = builder
             .vcx
@@ -82,7 +83,6 @@ pub(super) fn ty_pure_variant<'vir>(
         let (cons, des) = builder.constructor(prefix, shallow_field_tys, discr);
         (cons, des, None, None)
     };
-    let shallow_ty = builder.shallow_type();
 
     // For a `Box`, its extras and the address of its (dynamic) value field.
     let box_data = if let RustTySpecial::Box = task_key.special {
@@ -120,10 +120,10 @@ pub(super) fn ty_pure_variant<'vir>(
                 RustFieldAddress::Dynamic => TyPureFieldRef::Dynamic(box_data.unwrap().1),
             };
             TyPureFieldData {
-                read: read.downcast_ty(),
-                read_shallow: shallow_des
-                    .as_ref()
-                    .map(|des| (des[idx].downcast_ty(), shallow_ty)),
+                read: builder.by_snap_depth(
+                    read.downcast_ty(),
+                    shallow_des.as_ref().map(|des| des[idx].downcast_ty()),
+                ),
                 shallow_ty: field_refs[idx].shallow_snapshot,
                 to_shallow: field_refs[idx].to_shallow,
                 ref_to_field_ref,
@@ -132,8 +132,8 @@ pub(super) fn ty_pure_variant<'vir>(
         .collect::<Vec<_>>();
     Ok(StructData::new(
         TyPureStructData {
-            field_snaps_to_snap,
-            field_snaps_to_shallow_snap,
+            field_snaps_to_snap: builder
+                .by_snap_depth(field_snaps_to_snap, field_snaps_to_shallow_snap),
             box_data: box_data.map(|(box_data, _)| box_data),
         },
         des,
@@ -239,13 +239,10 @@ pub(crate) fn ty_impure_variant<'vir>(
             ))
         })
         .collect::<Vec<_>>();
-    let shallow_variant_snap_expr = data
-        .1
-        .field_snaps_to_shallow_snap
-        .unwrap_or(data.1.field_snaps_to_snap)
-        .call()(shallow_snap_args.as_slice());
+    let shallow_variant_snap_expr =
+        data.1.field_snaps_to_snap.get(SnapDepth::Shallow).call()(shallow_snap_args.as_slice());
 
-    let deep_variant_snap_expr = if task_key.0.construct_deep_snapshot {
+    let deep_variant_snap_expr = if task_key.0.has_deep_snapshot {
         let deep_snap_args: Vec<&'vir vir::ExprGenData<'vir, (), !, vir::Snap>> = fields
             .iter()
             .zip(&field_accessors)
@@ -257,7 +254,7 @@ pub(crate) fn ty_impure_variant<'vir>(
                 ))
             })
             .collect::<Vec<_>>();
-        data.1.field_snaps_to_snap.call()(deep_snap_args.as_slice())
+        data.1.field_snaps_to_snap.get(SnapDepth::Deep).call()(deep_snap_args.as_slice())
     } else {
         shallow_variant_snap_expr
     };

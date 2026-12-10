@@ -72,5 +72,3 @@ pub fn struct_pledge() {
     }
     prusti_assert!(a == 4); //~ ERROR: the asserted expression might not hold
 }
-
-fn main() {}

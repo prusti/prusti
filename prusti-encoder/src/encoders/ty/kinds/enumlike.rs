@@ -23,7 +23,7 @@ pub(crate) fn ty_pure<'vir>(
     let discr_ty =
         deps.require_dep::<TyPureEnc>(RustTyDecomposition::from_prim_ty(data.discr).ty)?;
     let discr_prim = discr_ty.expect_primitive();
-    let discr_ty = discr_ty.deep_snapshot;
+    let discr_ty = discr_ty.snapshot;
 
     let variants = data
         .variants
@@ -48,15 +48,12 @@ pub(crate) fn ty_pure<'vir>(
 
     // discriminant can only have the selected values
     let snap_to_discr_snap = builder.build_discr_fn(discr_ty.downcast_ty());
-    let shallow_snap_to_discr_snap = builder.has_shallow().then(|| {
-        (
-            builder.build_shallow_discr_fn(discr_ty.downcast_ty()),
-            builder.shallow_type(),
-        )
-    });
+    let shallow_snap_to_discr_snap = builder
+        .has_deep_snapshot()
+        .then(|| builder.build_shallow_discr_fn(discr_ty.downcast_ty()));
 
     // The shallow snapshot of the variant of the deep snapshot.
-    if builder.has_shallow() {
+    if builder.has_deep_snapshot() {
         let vcx = builder.vcx;
         builder.define_to_shallow(|_, snap| {
             let (last, others) = variants.split_last()?;
@@ -75,8 +72,8 @@ pub(crate) fn ty_pure<'vir>(
         TyPureEnumData {
             discr_ty,
             discr_prim: *discr_prim,
-            snap_to_discr_snap,
-            shallow_snap_to_discr_snap,
+            snap_to_discr_snap: builder
+                .by_snap_depth(snap_to_discr_snap, shallow_snap_to_discr_snap),
         },
         variants,
     ))

@@ -5,7 +5,12 @@ use vir::{CallableIdn, FunctionIdn, MethodIdn};
 
 use crate::encoders::{
     Impure, Pure, Purity,
-    ty::{RustTy, impure::TyImpureEnc, lifted::ty_constructor::TyConstructorEnc, pure::TyPureEnc},
+    ty::{
+        RustTy,
+        impure::TyImpureEnc,
+        lifted::ty_constructor::TyConstructorEnc,
+        pure::{SnapDepth, TyPureEnc},
+    },
 };
 
 use super::{GenericParamsEnc, ParamTypEnc};
@@ -147,9 +152,7 @@ impl TaskEncoder for CastersEnc<Pure> {
                 .is_some_and(|data| data.fields.is_empty())
             {
                 let structlike = deps.require_dep::<TyPureEnc>(concrete)?.expect_structlike();
-                let cons = structlike
-                    .field_snaps_to_shallow_snap
-                    .unwrap_or(structlike.field_snaps_to_snap);
+                let cons = structlike.field_snaps_to_snap.get(SnapDepth::Shallow);
                 Some(cons.call()(&[]))
             } else {
                 None

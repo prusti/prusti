@@ -28,5 +28,3 @@ fn client<X: Tr>(t: &X, x: &mut i32) {
     *x = 1;
     let _ = t.get(W { t: &mut *x, p: PhantomData }); //~ ERROR: precondition might not hold
 }
-
-fn main() {}

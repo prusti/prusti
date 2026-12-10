@@ -152,6 +152,69 @@ impl<'vir, D: TyDatas<'vir, PrimitiveData = TyPurePrimData<'vir>>> TyData<'vir, 
     }
 }
 
+/// Which of the two snapshots of a type that has a deep snapshot (see
+/// `RustTyData::has_deep_snapshot`) a snapshot is, or is to be read. The
+/// single snapshot of any other type counts as deep, since nothing is left out
+/// of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapDepth {
+    /// Includes the values behind the mutable references.
+    Deep,
+    /// Only the addresses (and metadata) of the mutable references.
+    Shallow,
+}
+
+impl SnapDepth {
+    /// Which snapshot `snap` is, given the type of the shallow snapshot if the
+    /// type has a deep one. A snapshot tells only by its Viper type,
+    /// and this is where it is read.
+    pub fn of<'vir, T: vir::CompType, U: vir::CompType>(
+        snap: &'vir impl vir::HasType<'vir, T>,
+        shallow_ty: Option<vir::Type<'vir, U>>,
+    ) -> Self {
+        match shallow_ty {
+            Some(shallow_ty) if snap.ty_dyn() == shallow_ty.as_dyn() => SnapDepth::Shallow,
+            _ => SnapDepth::Deep,
+        }
+    }
+}
+
+/// Something that depends on which snapshot of a type it is used with (see
+/// `SnapDepth`), such as the function reading a field out of it: `deep` for
+/// the deep snapshot, and `shallow` for the shallow one, with the type that
+/// tells it apart, if the type has a deep snapshot.
+#[derive(Debug, Clone, Copy)]
+pub struct BySnapDepth<'vir, T> {
+    pub(super) deep: T,
+    pub(super) shallow: Option<(T, vir::TypeSnap<'vir>)>,
+}
+
+impl<'vir, T: Copy> BySnapDepth<'vir, T> {
+    /// Whether the type has a deep snapshot, and so one for each depth.
+    pub fn has_deep_snapshot(&self) -> bool {
+        self.shallow.is_some()
+    }
+
+    /// Which snapshot `snap` is.
+    pub fn depth<K: vir::CompType>(&self, snap: &'vir impl vir::HasType<'vir, K>) -> SnapDepth {
+        SnapDepth::of(snap, self.shallow.map(|(_, ty)| ty))
+    }
+
+    /// The one for snapshots of the given depth; a type without a deep
+    /// snapshot has the same for both.
+    pub fn get(&self, depth: SnapDepth) -> T {
+        match (depth, self.shallow) {
+            (SnapDepth::Shallow, Some((shallow, _))) => shallow,
+            _ => self.deep,
+        }
+    }
+
+    /// The one for `snap`.
+    pub fn for_snap<K: vir::CompType>(&self, snap: &'vir impl vir::HasType<'vir, K>) -> T {
+        self.get(self.depth(snap))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TyPureImmRefData<'vir> {
     /// Construct deep domain from a `Ref` value.
@@ -170,19 +233,11 @@ pub struct TyPureMutRefData<'vir> {
     pub(super) prim_to_deep_snap: FunctionIdn<'vir, (vir::Ref, vir::PSnap, vir::PSnap), vir::CSnap>,
     /// Construct the shallow snapshot from a `Ref` value.
     pub(super) prim_to_shallow_snap: FunctionIdn<'vir, (vir::Ref, vir::PSnap), vir::CSnap>,
-    /// Functions to access the fields of the deep snapshot.
-    pub(super) deep_snap_fields: (
-        AdtDestructor<'vir, vir::CSnap, vir::Ref>,
-        AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
-        AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
-    ),
-    /// Functions to access the fields of the shallow snapshot.
-    pub(super) shallow_snap_fields: (
-        AdtDestructor<'vir, vir::CSnap, vir::Ref>,
-        AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
-    ),
-    /// The type of the shallow snapshot.
-    pub(super) shallow_ty: vir::TypeCSnap<'vir>,
+    /// Functions to access the address and the metadata.
+    pub(super) deref_access: BySnapDepth<'vir, AdtDestructor<'vir, vir::CSnap, vir::Ref>>,
+    pub(super) metadata_access: BySnapDepth<'vir, AdtDestructor<'vir, vir::CSnap, vir::PSnap>>,
+    /// Function to access the referent's value, in the deep snapshot only.
+    pub(super) value_access: AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
 }
 
 /// The hardcoded extras of a `Box`: its pointer metadata, read out of the raw
@@ -199,24 +254,16 @@ pub struct TyPureBoxData<'vir> {
 #[derive(Debug, Clone, Copy)]
 pub struct TyPureStructData<'vir> {
     /// Construct domain from snapshots of fields or for primitive types
-    /// from the single Viper primitive value.
-    pub(super) field_snaps_to_snap: FunctionIdn<'vir, vir::ManySnap, vir::CSnap>,
-    /// Construct the shallow snapshot from the shallow snapshots of the
-    /// fields, if the type constructs a deep snapshot.
-    pub(super) field_snaps_to_shallow_snap: Option<FunctionIdn<'vir, vir::ManySnap, vir::CSnap>>,
+    /// from the single Viper primitive value. The shallow snapshot is built
+    /// from the shallow snapshots of the fields.
+    pub(super) field_snaps_to_snap: BySnapDepth<'vir, FunctionIdn<'vir, vir::ManySnap, vir::CSnap>>,
     /// The hardcoded extras when this struct is a `Box`.
     pub(super) box_data: Option<TyPureBoxData<'vir>>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct TyPureFieldData<'vir> {
-    pub(super) read: AdtDestructor<'vir, vir::CSnap, vir::Snap>,
-    /// Reads the field out of the shallow snapshot, and the type of that
-    /// snapshot, if the type constructs a deep snapshot.
-    pub(super) read_shallow: Option<(
-        AdtDestructor<'vir, vir::CSnap, vir::Snap>,
-        vir::TypeCSnap<'vir>,
-    )>,
+    pub(super) read: BySnapDepth<'vir, AdtDestructor<'vir, vir::CSnap, vir::Snap>>,
     /// The field type's shallow snapshot and conversion into it (see
     /// `TyPureRef::to_shallow`). Only the deep snapshot of the type holds the
     /// field's deep snapshot.
@@ -242,13 +289,7 @@ pub struct TyPureEnumData<'vir> {
     pub(super) discr_ty: vir::TypeSnap<'vir>,
     #[allow(dead_code)]
     pub(super) discr_prim: TyPurePrimitive<'vir>,
-    pub(super) snap_to_discr_snap: FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
-    /// The discriminant of the shallow snapshot, and its type, if the type
-    /// constructs a deep snapshot.
-    pub(super) shallow_snap_to_discr_snap: Option<(
-        FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
-        vir::TypeCSnap<'vir>,
-    )>,
+    pub(super) snap_to_discr_snap: BySnapDepth<'vir, FunctionIdn<'vir, vir::CSnap, vir::CSnap>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -263,10 +304,10 @@ pub(super) type TyPureEnc = super::TyEnc<Pure>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TyPureRef<'vir> {
-    /// The snapshot including the values behind mutable references.
-    pub deep_snapshot: vir::TypeSnap<'vir>,
+    /// The (deep) snapshot, including the values behind mutable references.
+    pub snapshot: vir::TypeSnap<'vir>,
     /// The snapshot without the values behind mutable references. The same as
-    /// `deep_snapshot` if the type does not construct a deep snapshot.
+    /// `snapshot` if the type has no deep snapshot.
     pub shallow_snapshot: vir::TypeSnap<'vir>,
     /// Converts the deep snapshot into the shallow one, if they differ.
     pub to_shallow: Option<FunctionIdn<'vir, vir::CSnap, vir::CSnap>>,
@@ -296,7 +337,7 @@ pub enum TyPureEncLocalKind<'vir> {
     Adt {
         adt: vir::Adt<'vir>,
         discr_fn: Option<vir::Function<'vir>>,
-        /// The ADT of the shallow snapshot, if the type constructs a deep one.
+        /// The ADT of the shallow snapshot, if the type has a deep one.
         shallow: Option<(vir::Adt<'vir>, Option<vir::Function<'vir>>)>,
     },
     None,
@@ -475,8 +516,8 @@ pub(crate) struct TyPureBuilder<'vir> {
     pub(crate) vcx: &'vir vir::VirCtxt<'vir>,
     name: vir::ViperIdent<'vir>,
     self_type: vir::TypeSnap<'vir>,
-    /// The name and type of the shallow snapshot's ADT, if the type constructs
-    /// a deep snapshot (see `RustTyData::construct_deep_snapshot`).
+    /// The name and type of the shallow snapshot's ADT, if the type has a deep
+    /// snapshot (see `RustTyData::has_deep_snapshot`).
     shallow: Option<(vir::ViperIdent<'vir>, vir::TypeSnap<'vir>)>,
     to_shallow: Option<FunctionIdn<'vir, vir::CSnap, vir::CSnap>>,
     unreachable_to_snap: FunctionIdn<'vir, (vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
@@ -560,7 +601,7 @@ impl<'vir> TyPureBuilder<'vir> {
             TySpecifics::Primitive(prim) if prim.is_bool() => vir::TYPE_BOOL.upcast_ty(),
             _ => DomainIdnSnap::new(name, 0)(),
         };
-        let shallow = ty.construct_deep_snapshot.then(|| {
+        let shallow = ty.has_deep_snapshot.then(|| {
             let name = vir::ViperIdent::new(vir::vir_format!(vcx, "{name}_shallow"));
             (name, DomainIdnSnap::new(name, 0)())
         });
@@ -594,25 +635,31 @@ impl<'vir> TyPureBuilder<'vir> {
     }
 
     /// The type of the shallow snapshot (the same as `self_type` if the type
-    /// does not construct a deep snapshot).
-    pub(crate) fn shallow_type(&self) -> vir::TypeCSnap<'vir> {
-        self.shallow_snapshot().downcast_ty()
-    }
-
-    /// Like `shallow_type`, also for a type that has no concrete snapshot
-    /// (e.g. a type parameter).
+    /// has no deep snapshot).
     fn shallow_snapshot(&self) -> vir::TypeSnap<'vir> {
         self.shallow.map_or(self.self_type, |(_, ty)| ty)
     }
 
-    /// Whether the type has a separate ADT for its shallow snapshot.
-    pub(crate) fn has_shallow(&self) -> bool {
+    /// `deep` for the deep snapshot and `shallow` for the shallow one, which
+    /// is given if and only if the type has a separate ADT for it.
+    pub(crate) fn by_snap_depth<T>(&self, deep: T, shallow: Option<T>) -> BySnapDepth<'vir, T> {
+        assert_eq!(shallow.is_some(), self.has_deep_snapshot());
+        BySnapDepth {
+            deep,
+            shallow: shallow.map(|shallow| (shallow, self.shallow_snapshot())),
+        }
+    }
+
+    /// Whether the type has a deep snapshot (see
+    /// `RustTyData::has_deep_snapshot`), and so a separate ADT for its shallow
+    /// one.
+    pub(crate) fn has_deep_snapshot(&self) -> bool {
         self.shallow.is_some()
     }
 
     pub(crate) fn output_ref(&self) -> TyPureRef<'vir> {
         TyPureRef {
-            deep_snapshot: self.self_type,
+            snapshot: self.self_type,
             shallow_snapshot: self.shallow_snapshot(),
             to_shallow: self.to_shallow,
             unreachable_to_snap: self.unreachable_to_snap,
@@ -735,7 +782,7 @@ impl<'vir> AdtBuilder<'vir> {
         self.constructor_of::<A>(false, prefix, fields, discr)
     }
 
-    /// A constructor of the shallow snapshot's ADT (see `has_shallow`).
+    /// A constructor of the shallow snapshot's ADT (see `has_deep_snapshot`).
     pub(crate) fn shallow_constructor<A: vir::Arity>(
         &mut self,
         prefix: &str,
@@ -745,7 +792,7 @@ impl<'vir> AdtBuilder<'vir> {
         FunctionIdn<'vir, A, vir::CSnap>,
         Vec<vir::AdtDestructor<'vir, vir::CSnap, vir::Dyn>>,
     ) {
-        assert!(self.has_shallow());
+        assert!(self.has_deep_snapshot());
         self.constructor_of::<A>(true, prefix, fields, discr)
     }
 
@@ -836,12 +883,12 @@ impl<'vir> AdtBuilder<'vir> {
         self.build_discr_fn_of(false, ty)
     }
 
-    /// The discriminant function of the shallow snapshot (see `has_shallow`).
+    /// The discriminant function of the shallow snapshot (see `has_deep_snapshot`).
     pub(crate) fn build_shallow_discr_fn(
         &mut self,
         ty: vir::TypeCSnap<'vir>,
     ) -> vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap> {
-        assert!(self.has_shallow());
+        assert!(self.has_deep_snapshot());
         self.build_discr_fn_of(true, ty)
     }
 

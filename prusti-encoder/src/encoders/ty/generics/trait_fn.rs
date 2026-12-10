@@ -544,7 +544,7 @@ pub(crate) enum LaterSnap<'vir> {
     },
     /// A struct whose referents are held then, built from its fields in the
     /// later state. Its mutable references are fields of their own (see
-    /// `RustTyData::construct_deep_snapshot`), so each field is either
+    /// `RustTyData::has_deep_snapshot`), so each field is either
     /// `Rebuilt` or `Unchanged`.
     Struct {
         ty: TyUsePure<'vir>,
@@ -581,7 +581,7 @@ impl<'vir> LaterSnap<'vir> {
         at_lhs: bool,
     ) -> Result<Self, EncodeFullError<'vir, E>> {
         let decomp = RustTyDecomposition::from_ty(ty, def_id);
-        if !decomp.ty.construct_deep_snapshot {
+        if !decomp.ty.has_deep_snapshot {
             return Ok(Self::Unchanged);
         }
         let unknown = |deps: &mut TaskEncoderDependencies<'vir, E>| {

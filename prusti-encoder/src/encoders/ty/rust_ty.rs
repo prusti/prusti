@@ -76,7 +76,7 @@ impl<'tcx> RustTyDecomposition<'tcx> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::None,
             user_level: false,
-            construct_deep_snapshot: false,
+            has_deep_snapshot: false,
         };
         let specifics = TySpecifics::Param(RustParamData::Generic);
         TyData::<RustTyDatas>::new(data, specifics).alloc()
@@ -277,7 +277,10 @@ pub struct RustTyData<'tcx> {
     /// rustc or the encoding adds, which the simplifier may fold away (see
     /// `add_user_adt`).
     pub user_level: bool,
-    pub construct_deep_snapshot: bool,
+    /// Whether the type has a deep snapshot that differs from its shallow
+    /// one, i.e. one that can hold the value behind a mutable reference. A
+    /// type without one has a single snapshot (see `ty_has_deep_snapshot`).
+    pub has_deep_snapshot: bool,
 }
 
 /// Which of the sizedness traits (`Sized`, `MetaSized`, `PointeeSized`) the
@@ -442,18 +445,17 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
                 ty::TyKind::Array(..) | ty::TyKind::Slice(_) => true,
                 _ => false,
             },
-            construct_deep_snapshot: Self::construct_deep_snapshot(ty),
+            has_deep_snapshot: Self::ty_has_deep_snapshot(ty),
         };
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)
     }
 
-    /// Whether the deep snapshot of `ty` can differ from its shallow one, i.e.
-    /// whether it can hold the value behind a mutable reference.
-    fn construct_deep_snapshot(ty: ty::Ty<'tcx>) -> bool {
+    /// `has_deep_snapshot` for `ty`.
+    fn ty_has_deep_snapshot(ty: ty::Ty<'tcx>) -> bool {
         let tcx = vir::with_vcx(|vcx| vcx.tcx());
         match ty.kind() {
             ty::TyKind::Ref(_, _, ty::Mutability::Mut) => true,
-            ty::TyKind::Adt(adt, _) => Self::adt_constructs_deep_snapshot(tcx, ty, *adt),
+            ty::TyKind::Adt(adt, _) => Self::adt_has_deep_snapshot(tcx, ty, *adt),
             _ => false,
         }
     }
@@ -465,11 +467,11 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
     /// `PredicateBuilder::indirect_deep_pres`), which follow every field that
     /// mentions such a lifetime. So that these are finite and are all the
     /// deep snapshot needs, nested mutable references are not supported yet:
-    /// the ADT constructs a deep snapshot only if its mutable references are
+    /// the ADT has a deep snapshot only if its mutable references are
     /// fields of their own, with one of its lifetimes and a referent without
     /// lifetimes, and its other fields mention lifetimes only in shared
     /// references.
-    fn adt_constructs_deep_snapshot(
+    fn adt_has_deep_snapshot(
         tcx: ty::TyCtxt<'tcx>,
         ty: ty::Ty<'tcx>,
         adt: ty::AdtDef<'tcx>,
@@ -510,7 +512,7 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::from_ty(ty),
             user_level: false,
-            construct_deep_snapshot: false,
+            has_deep_snapshot: false,
         };
         let specifics = TySpecifics::from_prim_ty(ty);
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)

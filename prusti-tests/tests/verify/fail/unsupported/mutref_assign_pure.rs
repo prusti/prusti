@@ -12,5 +12,3 @@ fn client_g() {
     g(&mut a);
     assert!(a == 7); //~ ERROR: assignment to a part of a `&mut i32` in pure code: only fields and boxed values can be assigned to
 }
-
-fn main() {}

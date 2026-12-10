@@ -7,7 +7,7 @@ use crate::encoders::{
     ty::{
         LazyRustTy, RustTyDatas, RustTyDecomposition,
         generics::{GArgs, GArgsCastEnc, GArgsTyEnc, GParams},
-        pure::TyPureEnc,
+        pure::{SnapDepth, TyPureEnc},
         use_inhabited::{TyUseInhabitedEnc, TyUseInhabitedRef},
     },
 };
@@ -422,7 +422,7 @@ impl<'vir> TyUseImpureData<'vir> {
         self.impure.ref_to_deep_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
     }
 
-    pub fn deep_snapshot(&self) -> vir::TypeSnap<'vir> {
+    pub fn snapshot(&self) -> vir::TypeSnap<'vir> {
         self.impure.ref_to_deep_snap.result()
     }
 
@@ -749,7 +749,7 @@ impl<'vir> TyUseImpureMutRef<'vir> {
         let snap =
             self.ref_to_shallow_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
                 .downcast_ty();
-        let deref = self.impure.pure.shallow_snap_fields.0.call()(snap);
+        let deref = self.impure.pure.deref_access.get(SnapDepth::Shallow).call()(snap);
         vir::with_vcx(|vcx| vcx.maybe_apply_label(deref, label))
     }
 

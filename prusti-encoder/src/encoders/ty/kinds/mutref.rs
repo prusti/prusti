@@ -5,7 +5,7 @@ use crate::encoders::{
         data::TyData,
         generics::{ParamTypEnc, TyExprEnc},
         impure::{PredicateBuilder, TyImpureEnc, TyImpureMutRef, TyImpureMutRefData},
-        pure::{AdtBuilder, PureTyDatas, TyPureEnc, TyPureMutRef, TyPureMutRefData},
+        pure::{AdtBuilder, PureTyDatas, SnapDepth, TyPureEnc, TyPureMutRef, TyPureMutRefData},
     },
 };
 use task_encoder::{EncodeFullError, TaskEncoderDependencies};
@@ -29,37 +29,29 @@ pub(crate) fn ty_pure<'vir>(
     let (field_snaps_to_snap_shallow, field_access_shallow) =
         builder.shallow_constructor("", (vir::TYPE_REF, metadata), None);
 
-    let deep_snap_fields: (
-        vir::AdtDestructor<'vir, vir::CSnap, vir::Ref>,
-        vir::AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
-        vir::AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
-    ) = (
+    let deref_access = builder.by_snap_depth(
         field_access[0].downcast_ty(),
-        field_access[1].downcast_ty(),
-        field_access[2].downcast_ty(),
+        Some(field_access_shallow[0].downcast_ty()),
     );
-    let shallow_snap_fields: (
-        vir::AdtDestructor<'vir, vir::CSnap, vir::Ref>,
-        vir::AdtDestructor<'vir, vir::CSnap, vir::PSnap>,
-    ) = (
-        field_access_shallow[0].downcast_ty(),
-        field_access_shallow[1].downcast_ty(),
+    let metadata_access = builder.by_snap_depth(
+        field_access[1].downcast_ty(),
+        Some(field_access_shallow[1].downcast_ty()),
     );
 
     // The shallow snapshot keeps the address and the metadata.
     builder.define_to_shallow(|_, snap| {
         Some(field_snaps_to_snap_shallow.call()(
-            deep_snap_fields.0.call()(snap),
-            deep_snap_fields.1.call()(snap),
+            deref_access.get(SnapDepth::Deep).call()(snap),
+            metadata_access.get(SnapDepth::Deep).call()(snap),
         ))
     });
 
     Ok(TyPureMutRefData {
         prim_to_deep_snap: field_snaps_to_snap,
         prim_to_shallow_snap: field_snaps_to_snap_shallow,
-        deep_snap_fields,
-        shallow_snap_fields,
-        shallow_ty: builder.shallow_type(),
+        deref_access,
+        metadata_access,
+        value_access: field_access[2].downcast_ty(),
     })
 }
 
@@ -109,11 +101,13 @@ pub(crate) fn ty_impure<'vir>(
     // Ref-to-snap
     builder.mk_shallow_snap_function(
         Some(data.1.prim_to_shallow_snap.call()(addr, metadata)),
-        &[metadata_typ(data.1.shallow_snap_fields.1.call()(
-            vcx.mk_result(snap_type),
-        ))],
+        &[metadata_typ(data
+            .1
+            .metadata_access
+            .get(SnapDepth::Shallow)
+            .call()(vcx.mk_result(snap_type)))],
     );
-    let shallow_addr = data.1.shallow_snap_fields.0.call()(
+    let shallow_addr = data.1.deref_access.get(SnapDepth::Shallow).call()(
         builder.ref_to_shallow_snap.call()(
             ref_self,
             builder.params.ty_exprs(),
@@ -129,11 +123,11 @@ pub(crate) fn ty_impure<'vir>(
         )),
         &[inner_type_impure.ref_to_pred(vcx, shallow_addr, None)],
         &[
-            metadata_typ(data.1.deep_snap_fields.1.call()(
+            metadata_typ(data.1.metadata_access.get(SnapDepth::Deep).call()(
                 vcx.mk_result(builder.csnap_type_deep()),
             )),
             vcx.mk_eq_expr(
-                typ(data.1.deep_snap_fields.2.call()(
+                typ(data.1.value_access.call()(
                     vcx.mk_result(builder.csnap_type_deep()),
                 )),
                 referent_ty,
