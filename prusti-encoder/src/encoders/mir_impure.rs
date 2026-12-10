@@ -1391,7 +1391,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
 
     /// Like `encode_place_with_snap`, reading the snapshot of the given depth:
     /// the deep one where the value is observed, e.g. by a pure function or a
-    /// spec, and the shallow one, like what the compiler copies, for a value
+    /// spec, and the shallow one, for a value
     /// that is assigned, as `method_assign` sets the shallow snapshot of the
     /// destination.
     fn encode_place_with_snap_at_depth(

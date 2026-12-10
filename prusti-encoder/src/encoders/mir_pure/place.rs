@@ -255,6 +255,30 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         // place that is read ends in one.
         assert!(place_ty.variant_index.is_none());
 
+        // In pure code, the snapshot read in `old` holds the values behind its
+        // mutable references before the call, but outside of `old` a
+        // dereference has to read them after the call, as the heap read of an
+        // impure context does (e.g. `*old(x)` is the value at the old address
+        // after the call).
+        if !self.impure_context
+            && modes.contains(Modes::OLD)
+            && RustTyDecomposition::from_ty(place_ty.ty, self.context)
+                .ty
+                .has_deep_snapshot
+        {
+            return Err(EncodeFullError::unsupported(
+                format!(
+                    "`old` of a value of type `{}`, which holds a mutable reference, in a \
+                     specification of a trait method or of a pure function; to read the \
+                     value behind the reference, dereference it inside `old` (e.g. \
+                     `old(*x)`) for its value before the call, or outside of it (`*x`) for \
+                     its value after",
+                    place_ty.ty
+                ),
+                vec![self.current_span()],
+            ));
+        }
+
         if modes.contains(Modes::REL0) {
             encoded_place.snap = self.vcx.mk_rel_expr(encoded_place.snap, 0);
         }
