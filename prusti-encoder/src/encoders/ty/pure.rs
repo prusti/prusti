@@ -217,7 +217,7 @@ impl<'vir, T: Copy> BySnapDepth<'vir, T> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct TyPureImmRefData<'vir> {
-    /// Construct deep domain from a `Ref` value.
+    /// Construct domain from a `Ref` value.
     pub(super) prim_to_snap: FunctionIdn<'vir, (vir::Ref, vir::PSnap, vir::PSnap), vir::CSnap>,
     /// Function to access the referee.
     pub(super) deref_access: AdtDestructor<'vir, vir::CSnap, vir::Ref>,

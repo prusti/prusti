@@ -386,7 +386,7 @@ impl TaskEncoder for MirBuiltinCastEnc {
                     // referent `U` and result referent `V`.
                     // `new_param_ty(i).decompose(gparams)` builds a `Param`
                     // decomposition whose arg is `gparams`' `i`th type
-                    // variable, so `ref_to_pred`/`ref_to_snap` yield
+                    // variable, so `ref_to_pred`/`ref_to_deep_snap` yield
                     // `p_Param(addr, U)` / `p_Param(addr, V)` directly; the referent
                     // snapshot is transferred via `value_cast` (whose concrete-type
                     // axioms are added in `MirBuiltinUseCastEnc`).

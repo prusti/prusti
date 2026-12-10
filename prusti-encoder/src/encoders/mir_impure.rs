@@ -404,6 +404,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                         .into()
                 }
                 TyKind::Ref(.., ty::Mutability::Mut) => {
+                    let p_rvalue_ty = self.ty_use_impure(rvalue_ty);
                     let place_expr = self.encode_place(Place::from(*place))?;
 
                     let metadata = place_expr.expr.metadata;
@@ -412,7 +413,6 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                     // Assign stores the shallow snapshot, so the reference
                     // is built with the shallow constructor.
                     let inner = self.ty_use_pure(rvalue_ty).expect_mutref();
-                    let p_rvalue_ty = self.ty_use_impure(rvalue_ty);
                     EncodedRvalue {
                         expr: inner
                             .prim_to_shallow_snap(place_expr.expr.address, metadata)

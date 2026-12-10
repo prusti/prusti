@@ -1,8 +1,8 @@
 use prusti_contracts::*;
 
 // A default body returning a mutable reference is verified against the
-// trait's own contract, not against the abstract pledge function that calls
-// through the trait get.
+// trait's own contract, not against the abstract pledge function that 
+// calls through the trait assume.
 trait Pick {
     fn pick<'a>(&self, x: &'a mut i32) -> &'a mut i32 {
         x

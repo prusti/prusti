@@ -817,7 +817,7 @@ impl<'tcx> TySpecifics<'tcx, RustTyDatas> {
         // `VTable` field (which has no `ty_name`).
         crate::encoders::is_type_trusted(ty)
             || tcx.lang_items().get(LangItem::DynMetadata) == Some(adt.did())
-            || adt.is_union() // TODO: Add Union support
+            || adt.is_union() // TODO: add union support
     }
 
     /// The specifics of an ADT that is not opaque (see `is_opaque_adt`).
