@@ -537,14 +537,20 @@ pub enum BuilderData<'vir> {
 
 #[derive(Default)]
 pub(crate) struct AdtBuilderData<'vir> {
-    constructors: Vec<vir::AdtConstructor<'vir>>,
-    discr_fn: Option<DiscrFnBuilder<'vir>>,
-    /// The constructors and discriminant function of the shallow snapshot's
-    /// ADT.
-    shallow_constructors: Vec<vir::AdtConstructor<'vir>>,
-    shallow_discr_fn: Option<DiscrFnBuilder<'vir>>,
+    /// The ADT of the (deep) snapshot.
+    deep: SnapAdtData<'vir>,
+    /// The ADT of the shallow snapshot, used only if the type has a deep
+    /// snapshot (see `has_deep_snapshot`).
+    shallow: SnapAdtData<'vir>,
     /// Other related functions (for example Ref field accessors).
     functions: Vec<vir::Function<'vir>>,
+}
+
+/// The parts of the ADT of one of a type's snapshots.
+#[derive(Default)]
+struct SnapAdtData<'vir> {
+    constructors: Vec<vir::AdtConstructor<'vir>>,
+    discr_fn: Option<DiscrFnBuilder<'vir>>,
 }
 
 #[derive(Default)]
@@ -737,7 +743,7 @@ impl<'vir> TyPureBuilder<'vir> {
                 let adt = self.vcx.mk_adt(
                     self.name,
                     &[],
-                    self.vcx.alloc_slice(data.constructors.as_slice()),
+                    self.vcx.alloc_slice(data.deep.constructors.as_slice()),
                 );
                 let built = |df: Option<DiscrFnBuilder<'vir>>| {
                     df.map(|df| {
@@ -747,14 +753,14 @@ impl<'vir> TyPureBuilder<'vir> {
                         df
                     })
                 };
-                let discr_fn = built(data.discr_fn);
+                let discr_fn = built(data.deep.discr_fn);
                 let shallow = self.shallow.map(|(name, _)| {
                     let adt = self.vcx.mk_adt(
                         name,
                         &[],
-                        self.vcx.alloc_slice(data.shallow_constructors.as_slice()),
+                        self.vcx.alloc_slice(data.shallow.constructors.as_slice()),
                     );
-                    (adt, built(data.shallow_discr_fn))
+                    (adt, built(data.shallow.discr_fn))
                 });
                 TyPureEncLocalKind::Adt {
                     adt,
@@ -779,7 +785,7 @@ impl<'vir> AdtBuilder<'vir> {
         FunctionIdn<'vir, A, vir::CSnap>,
         Vec<vir::AdtDestructor<'vir, vir::CSnap, vir::Dyn>>,
     ) {
-        self.constructor_of::<A>(false, prefix, fields, discr)
+        self.constructor_of::<A>(SnapDepth::Deep, prefix, fields, discr)
     }
 
     /// A constructor of the shallow snapshot's ADT (see `has_deep_snapshot`).
@@ -793,12 +799,34 @@ impl<'vir> AdtBuilder<'vir> {
         Vec<vir::AdtDestructor<'vir, vir::CSnap, vir::Dyn>>,
     ) {
         assert!(self.has_deep_snapshot());
-        self.constructor_of::<A>(true, prefix, fields, discr)
+        self.constructor_of::<A>(SnapDepth::Shallow, prefix, fields, discr)
+    }
+
+    /// The name and type of the snapshot of the given depth.
+    fn snap_name_and_type(
+        &self,
+        depth: SnapDepth,
+    ) -> (vir::ViperIdent<'vir>, vir::TypeCSnap<'vir>) {
+        match depth {
+            SnapDepth::Deep => (self.name, self.self_type()),
+            SnapDepth::Shallow => {
+                let (name, ty) = self.shallow.unwrap();
+                (name, ty.downcast_ty())
+            }
+        }
+    }
+
+    /// The ADT of the snapshot of the given depth.
+    fn snap_adt(&mut self, depth: SnapDepth) -> &mut SnapAdtData<'vir> {
+        match depth {
+            SnapDepth::Deep => &mut self.data().deep,
+            SnapDepth::Shallow => &mut self.data().shallow,
+        }
     }
 
     fn constructor_of<A: vir::Arity>(
         &mut self,
-        shallow: bool,
+        depth: SnapDepth,
         prefix: &str,
         fields: A::Tys<'vir>,
         discr: Option<vir::ExprCSnap<'vir>>,
@@ -807,24 +835,9 @@ impl<'vir> AdtBuilder<'vir> {
         Vec<vir::AdtDestructor<'vir, vir::CSnap, vir::Dyn>>,
     ) {
         let name = format!("{prefix}cons");
-        let (self_name, self_ty) = if shallow {
-            let (name, ty) = self.shallow.unwrap();
-            (name, ty.downcast_ty())
-        } else {
-            (self.name, self.self_type())
-        };
-        fn discr_fn<'a, 'vir>(
-            data: &'a mut AdtBuilderData<'vir>,
-            shallow: bool,
-        ) -> &'a mut Option<DiscrFnBuilder<'vir>> {
-            if shallow {
-                &mut data.shallow_discr_fn
-            } else {
-                &mut data.discr_fn
-            }
-        }
+        let (self_name, self_ty) = self.snap_name_and_type(depth);
         assert!(
-            discr_fn(self.data(), shallow).is_none() || discr.is_some(),
+            self.snap_adt(depth).discr_fn.is_none() || discr.is_some(),
             "discr was passed previously, but now it wasn't"
         );
         let name = vir::vir_format!(self.vcx, "{self_name}_{name}",);
@@ -839,14 +852,10 @@ impl<'vir> AdtBuilder<'vir> {
                 .collect::<Vec<_>>(),
         );
         let constructor = self.vcx.mk_adt_constructor(name, locals);
-        if shallow {
-            self.data().shallow_constructors.push(constructor);
-        } else {
-            self.data().constructors.push(constructor);
-        }
+        self.snap_adt(depth).constructors.push(constructor);
         let ident = FunctionIdn::new(vir::ViperIdent::new(name), fields, self_ty);
         if let Some(discr) = discr {
-            let df = discr_fn(self.data(), shallow).take().map(|df| {
+            let df = self.snap_adt(depth).discr_fn.take().map(|df| {
                 let DiscrFnBuilder::Building { param, recv, acc } = df else {
                     panic!("discriminant function was already built");
                 };
@@ -865,7 +874,7 @@ impl<'vir> AdtBuilder<'vir> {
                     acc: discr,
                 }
             });
-            *discr_fn(self.data(), shallow) = Some(df)
+            self.snap_adt(depth).discr_fn = Some(df)
         }
         (
             ident,
@@ -880,7 +889,7 @@ impl<'vir> AdtBuilder<'vir> {
         &mut self,
         ty: vir::TypeCSnap<'vir>,
     ) -> vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap> {
-        self.build_discr_fn_of(false, ty)
+        self.build_discr_fn_of(SnapDepth::Deep, ty)
     }
 
     /// The discriminant function of the shallow snapshot (see `has_deep_snapshot`).
@@ -889,32 +898,22 @@ impl<'vir> AdtBuilder<'vir> {
         ty: vir::TypeCSnap<'vir>,
     ) -> vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap> {
         assert!(self.has_deep_snapshot());
-        self.build_discr_fn_of(true, ty)
+        self.build_discr_fn_of(SnapDepth::Shallow, ty)
     }
 
     fn build_discr_fn_of(
         &mut self,
-        shallow: bool,
+        depth: SnapDepth,
         ty: vir::TypeCSnap<'vir>,
     ) -> vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap> {
-        let (self_name, self_ty) = if shallow {
-            let (name, ty) = self.shallow.unwrap();
-            (name, ty.downcast_ty())
-        } else {
-            (self.name, self.self_type())
-        };
+        let (self_name, self_ty) = self.snap_name_and_type(depth);
         let param = self.vcx.mk_local_decl("self", self_ty);
         let ident = FunctionIdn::new(
             vir::ViperIdent::new(vir::vir_format!(self.vcx, "{}_discr", self_name)),
             param.ty,
             ty,
         );
-        let df = if shallow {
-            self.data().shallow_discr_fn
-        } else {
-            self.data().discr_fn
-        };
-        let (expr, posts) = if let Some(df) = df {
+        let (expr, posts) = if let Some(df) = self.snap_adt(depth).discr_fn {
             let DiscrFnBuilder::Building { acc, .. } = df else {
                 panic!("discriminant function already built");
             };
@@ -929,21 +928,13 @@ impl<'vir> AdtBuilder<'vir> {
             // TODO: https://github.com/Aurel300/prusti-dev/pull/89#discussion_r2263306839
             let name = vir::vir_format!(self.vcx, "{self_name}_DummyConstructor",);
             let constructor = self.vcx.mk_adt_constructor::<(), !, vir::Dyn>(name, &[]);
-            if shallow {
-                self.data().shallow_constructors.push(constructor);
-            } else {
-                self.data().constructors.push(constructor);
-            }
+            self.snap_adt(depth).constructors.push(constructor);
             (None, self.vcx.alloc_slice(&[self.vcx.mk_bool::<false>()]))
         };
         let built_fn = self
             .vcx
             .mk_function(ident, (param,), &[], posts, None, expr);
-        if shallow {
-            self.data().shallow_discr_fn = Some(DiscrFnBuilder::Built(built_fn));
-        } else {
-            self.data().discr_fn = Some(DiscrFnBuilder::Built(built_fn));
-        }
+        self.snap_adt(depth).discr_fn = Some(DiscrFnBuilder::Built(built_fn));
         ident
     }
 

@@ -1,7 +1,7 @@
 use crate::encoders::{
     EncodeResult, ImpureEncVisitor, MirLocalDefEncOutput, MirSpecEnc,
     mir_fn::{RustSignature, report_dep_error},
-    pure::spec::{EncodedPledge, MirSpecEncMode, PledgeArgs, PledgeExpr},
+    pure::spec::{EncodedPledge, MirSpecEncMode, PledgeExpr, SpecArgs},
     ty::{
         RustTyDecomposition,
         generics::{GArgs, GArgsTyEnc, GParams, GenericParamsEnc},
@@ -122,7 +122,7 @@ pub enum WandPledges<'vir> {
     /// A pledge in place of the function's own, over the arguments and the
     /// result in the callee's generic context and without an expiry
     /// obligation, e.g. that of a call through a trait (see
-    /// `trait_fn::trait_pledge`).
+    /// `trait_fn::stub_pledge`).
     Replaced(Option<EncodedPledge<'vir>>),
 }
 
@@ -394,7 +394,7 @@ impl<'vir> WandEncOutput<'vir> {
     fn mk_wand<E: TaskEncoder>(
         &self,
         wand_data: &WandData<'vir>,
-        pledge_args: PledgeArgs<'vir>,
+        pledge_args: SpecArgs<'vir>,
         pledge_old_label: Option<&'vir str>,
         call_ctx: WandCallContext<'vir>,
         pledges: WandPledges<'vir>,
@@ -464,10 +464,10 @@ impl<'vir> WandEncOutput<'vir> {
     /// generic context.
     fn cast_to_callee_ctx<E: TaskEncoder>(
         &self,
-        pledge_args: PledgeArgs<'vir>,
+        pledge_args: SpecArgs<'vir>,
         call_args: GArgs<'vir>,
         deps: &mut TaskEncoderDependencies<'vir, E>,
-    ) -> PledgeArgs<'vir> {
+    ) -> SpecArgs<'vir> {
         // As in `generics_subst`, a wand has no way to report an encoding
         // error.
         let (inputs, output) = RustSignature::new(self.function_data.def_id())

@@ -79,6 +79,21 @@ pub(crate) fn ty_pure<'vir>(
     ))
 }
 
+/// The parts of a variant that `ty_impure` builds the enum's predicate and
+/// snapshot functions from.
+struct ImpureEnumVariant<'vir> {
+    /// The deep snapshot of the variant, unfolding its predicate.
+    deep_snap: vir::ExprCSnap<'vir>,
+    /// The shallow snapshot of the variant, unfolding its predicate.
+    shallow_snap: vir::ExprCSnap<'vir>,
+    /// The conjunct of the enum's predicate that holds the variant's predicate
+    /// if the discriminant selects it.
+    pred: vir::ExprBool<'vir>,
+    /// The discriminant value that selects the variant.
+    discr: vir::ExprCSnap<'vir>,
+    data: VariantData<'vir, ImpureTyDatas>,
+}
+
 pub(crate) fn ty_impure<'vir>(
     task_key: &TyData<'vir, (RustTyDatas, PureTyDatas)>,
     data: &EnumData<'vir, (RustTyDatas, PureTyDatas)>,
@@ -145,15 +160,15 @@ pub(crate) fn ty_impure<'vir>(
                 unfolding ([variant_pred](ref_self, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]])) in (shallow_variant_snap_expr)
             };
 
-            Ok((
-                deep_variant_snap_expr,
-                shallow_variant_snap_expr,
-                variant_pred_expr,
-                variant.1.discr,
-                VariantData::new(TyImpureVariantData {
+            Ok(ImpureEnumVariant {
+                deep_snap: deep_variant_snap_expr,
+                shallow_snap: shallow_variant_snap_expr,
+                pred: variant_pred_expr,
+                discr: variant.1.discr,
+                data: VariantData::new(TyImpureVariantData {
                     predicate: variant_pred,
-                }, inner)
-            ))
+                }, inner),
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -162,12 +177,12 @@ pub(crate) fn ty_impure<'vir>(
     let variant_values = builder.vcx.mk_disj(
         &variants
             .iter()
-            .map(|variant| vir::expr! { ([snap_disc]) == ([variant.3]) })
+            .map(|variant| vir::expr! { ([snap_disc]) == ([variant.discr]) })
             .collect::<Vec<_>>(),
     );
     let variant_predicates = builder
         .vcx
-        .mk_conj(&variants.iter().map(|v| v.2).collect::<Vec<_>>());
+        .mk_conj(&variants.iter().map(|v| v.pred).collect::<Vec<_>>());
     builder.mk_predicate(
         "",
         Some(vir::expr! {
@@ -183,8 +198,8 @@ pub(crate) fn ty_impure<'vir>(
             .downcast_ty();
     let deep_inner = variants.iter().fold(base, |else_, variant| {
         builder.vcx.mk_ternary_expr(
-            vir::expr! { ([snap_disc]) == ([variant.3]) },
-            variant.0,
+            vir::expr! { ([snap_disc]) == ([variant.discr]) },
+            variant.deep_snap,
             else_,
         )
     });
@@ -194,8 +209,8 @@ pub(crate) fn ty_impure<'vir>(
     };
     let shallow_inner = variants.iter().fold(shallow_base, |else_, variant| {
         builder.vcx.mk_ternary_expr(
-            vir::expr! { ([snap_disc]) == ([variant.3]) },
-            variant.1,
+            vir::expr! { ([snap_disc]) == ([variant.discr]) },
+            variant.shallow_snap,
             else_,
         )
     });
@@ -208,6 +223,6 @@ pub(crate) fn ty_impure<'vir>(
             discr: fdisc_func,
             discr_ty: discr_ty_impure,
         },
-        variants.into_iter().map(|v| v.4).collect::<Vec<_>>(),
+        variants.into_iter().map(|v| v.data).collect::<Vec<_>>(),
     ))
 }

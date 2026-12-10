@@ -159,7 +159,7 @@ pub struct MirPureEncOutput<'vir> {
 impl<'vir> MirPureEncOutput<'vir> {
     /// An expression over the inputs `inputs` that is not the encoding of a
     /// body, standing for the body `def_id` (e.g. the abstract pledge of a
-    /// trait function, see `trait_fn::trait_pledge`).
+    /// trait function, see `trait_fn::stub_pledge`).
     pub(crate) fn from_expr(
         def_id: DefId,
         inputs: Vec<mir::Local>,

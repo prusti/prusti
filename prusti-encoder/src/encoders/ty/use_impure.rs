@@ -74,6 +74,38 @@ pub struct TyUseImpureMutRef<'vir> {
         vir::FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
 }
 
+/// Reads the value behind a mutable reference from the heap, given its
+/// address, as a deep snapshot of the referent type in the reference's context.
+#[derive(Debug, Clone, Copy)]
+pub struct MutRefReferentRead<'vir> {
+    caster: GArgCaster<'vir, crate::encoders::Pure>,
+    referent_ty: TyUseImpure<'vir>,
+}
+
+impl<'vir> MutRefReferentRead<'vir> {
+    /// For the mutable reference type `mutref`.
+    pub fn new<E: TaskEncoder>(
+        deps: &mut TaskEncoderDependencies<'vir, E>,
+        mutref: RustTyDecomposition<'vir>,
+    ) -> Result<Self, EncodeFullError<'vir, E>> {
+        let referent = mutref.ty.expect_mutref().referent;
+        let normalized = referent.decompose_compare_normalize(mutref.ty.params, mutref.args);
+        let context = referent.decompose_context(mutref.ty.params, mutref.args);
+        Ok(Self {
+            caster: deps.require_dep::<GArgsCastEnc<crate::encoders::Pure>>(normalized)?,
+            referent_ty: deps.require_dep::<TyUseImpureEnc>(context)?,
+        })
+    }
+
+    pub fn read<Curr, Next>(
+        &self,
+        addr: vir::ExprGenRef<'vir, Curr, Next>,
+    ) -> vir::ExprGenSnap<'vir, Curr, Next> {
+        self.caster
+            .cast_to_caller_ctx(self.referent_ty.ref_to_deep_snap(addr))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TyUseImpureRaw<'vir> {
     #[allow(dead_code)]

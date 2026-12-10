@@ -168,7 +168,7 @@ pub fn report_pledge_refinement_error(def_id: DefId, pledges: &SpecificationItem
 /// (`assert_on_expiry`) that `def_id`, a method of a trait or of a trait impl,
 /// declares itself. Every call of a trait method goes through the trait, which
 /// does not establish the obligation, so its pledges with one are left out
-/// (see `MirSpecEncOutput::trait_pledges`).
+/// (see `MirSpecEncOutput::pledges_without_obligation`).
 pub fn report_trait_pledge_obligation_error(def_id: DefId) {
     vir::with_vcx(|vcx| {
         let tcx = vcx.tcx();

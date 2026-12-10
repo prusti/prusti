@@ -1118,10 +1118,12 @@ impl TaskEncoder for TraitImplItemEnc {
                     ));
 
                     // The pledges, for a call through the trait (see
-                    // `trait_fn::trait_pledge`).
-                    if let Some(pledges) =
-                        impl_item_spec.trait_pledges(func_ret, &func_args, &func_args_later)
-                    {
+                    // `trait_fn::stub_pledge`).
+                    if let Some(pledges) = impl_item_spec.pledges_without_obligation(
+                        func_ret,
+                        &func_args,
+                        &func_args_later,
+                    ) {
                         let pledge_func_call = assoc_fn.pledge_func.call()(
                             casted_ret,
                             two_state_casted_args,

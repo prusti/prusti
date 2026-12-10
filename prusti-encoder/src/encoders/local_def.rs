@@ -78,7 +78,7 @@ impl<'vir> MirLocalDefEncOutput<'vir> {
 
     /// The variables of the arguments' snapshots in a later state (after the
     /// call, or once a borrow of the result expires), for specifications
-    /// over two states (see `PledgeArgs::two_state`).
+    /// over two states (see `SpecArgs::two_state`).
     pub fn local_decl_args_later(&self) -> impl Iterator<Item = vir::LocalDeclSnap<'vir>> + '_ {
         self.args().map(|arg| arg.local_snap_later)
     }

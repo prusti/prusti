@@ -11,19 +11,16 @@ use task_encoder::{
 use vir::{CastType, FunctionIdn, HasType, MethodIdn, ViperIdent, vir_format_identifier};
 
 use crate::encoders::{
-    FunctionCallEnc, MirLocalDefEnc, MirLocalDefEncTask, MirSpecEnc, Pure, TyUseImpureEnc,
-    TyUsePureEnc, WandEnc, WandEncTask, WandPledges,
+    FunctionCallEnc, MirLocalDefEnc, MirLocalDefEncTask, MirSpecEnc, TyUsePureEnc, WandEnc,
+    WandEncTask, WandPledges,
     mir_fn::CallTaskDescription,
     mir_pure::{ExprInput, MirPureEncOutput},
     pure::spec::{EncodedPledge, MirSpecEncMode, PledgeExpr},
     ty::{
         RustTyDecomposition,
-        generics::{
-            GArgCaster, GArgs, GArgsCastEnc, GArgsTyEnc, GParams, GenericParamsEnc,
-            r#trait::TraitEnc, trait_impls,
-        },
+        generics::{GArgs, GArgsTyEnc, GParams, GenericParamsEnc, r#trait::TraitEnc, trait_impls},
         lifted::TyConstructorEnc,
-        use_impure::TyUseImpure,
+        use_impure::MutRefReferentRead,
         use_inhabited::TyUseInhabitedEnc,
         use_pure::TyUsePure,
     },
@@ -40,7 +37,7 @@ pub struct TraitFnEncOutputRef<'vir> {
         FunctionIdn<'vir, (vir::Snap, vir::ManySnap, vir::ManyTyVal, vir::ManyCSnap), vir::Bool>,
     /// The pledges of a call through the trait: takes the result just before
     /// its borrow expires, then the arguments before the call, then the
-    /// arguments after the expiry (see `trait_pledge`).
+    /// arguments after the expiry (see `stub_pledge`).
     pub pledge_func:
         FunctionIdn<'vir, (vir::Snap, vir::ManySnap, vir::ManyTyVal, vir::ManyCSnap), vir::Bool>,
     pub call_stub_impure: MethodIdn<'vir, (vir::ManyRef, vir::ManyTyVal, vir::ManyCSnap)>,
@@ -62,7 +59,7 @@ impl TaskEncoder for TraitFnEnc {
 
     type OutputRef<'vir> = TraitFnEncOutputRef<'vir>;
     /// The pledges that the wands of a call of the stub carry (see
-    /// `trait_pledge`), for the caller to apply the wands the stub gives.
+    /// `stub_pledge`), for the caller to apply the wands the stub gives.
     type OutputFullDependency<'vir> = WandPledges<'vir>;
     type OutputFullLocal<'vir> = (
         vir::Domain<'vir>,
@@ -327,11 +324,13 @@ impl TaskEncoder for TraitFnEnc {
             ));
 
             // The trait's own pledges, for a call through the trait (see
-            // `trait_pledge`). Every impl satisfies them: it inherits them
+            // `stub_pledge`). Every impl satisfies them: it inherits them
             // (declaring its own is unsupported, see
             // `report_pledge_refinement_error`), or the default body, which
             // is verified against them.
-            if let Some(pledges) = spec.trait_pledges(func_ret, &func_args, &func_args_later) {
+            if let Some(pledges) =
+                spec.pledges_without_obligation(func_ret, &func_args, &func_args_later)
+            {
                 let pledge_func_call = pledge_func.call()(
                     vcx.mk_local_ex(func_ret),
                     two_state_arg_exprs,
@@ -426,8 +425,8 @@ impl TaskEncoder for TraitFnEnc {
                 // refers to a single expiry, so it needs a single wand. It is
                 // attached even if the trait has no pledges, since the impls'
                 // own pledges constrain it too (see `TraitImplItemEnc`).
-                let trait_pledge = match wands.viper_wands().as_slice() {
-                    [wand] => Some(trait_pledge(
+                let stub_pledge = match wands.viper_wands().as_slice() {
+                    [wand] => Some(stub_pledge(
                         vcx,
                         deps,
                         def_id,
@@ -436,7 +435,7 @@ impl TaskEncoder for TraitFnEnc {
                     )?),
                     _ => None,
                 };
-                wand_pledges = WandPledges::Replaced(trait_pledge);
+                wand_pledges = WandPledges::Replaced(stub_pledge);
                 stub_posts.extend(wands.wand_posts(vcx, &local_defs, wand_pledges, deps));
 
                 stub_pres.push(pre_func.call()(
@@ -538,8 +537,7 @@ pub(crate) enum LaterSnap<'vir> {
     /// before the borrow expires).
     Rebuilt {
         ref_ty: TyUsePure<'vir>,
-        referent_caster: GArgCaster<'vir, Pure>,
-        referent_ty: TyUseImpure<'vir>,
+        referent: MutRefReferentRead<'vir>,
         at_lhs: bool,
     },
     /// A struct whose referents are held then, built from its fields in the
@@ -617,17 +615,9 @@ impl<'vir> LaterSnap<'vir> {
         if !matches!(ty.kind(), ty::TyKind::Ref(.., ty::Mutability::Mut)) {
             return unknown(deps);
         }
-        let inner = decomp.ty.expect_mutref();
-        let normalized = inner
-            .referent
-            .decompose_compare_normalize(decomp.ty.params, decomp.args);
-        let referent = inner
-            .referent
-            .decompose_context(decomp.ty.params, decomp.args);
         Ok(Self::Rebuilt {
             ref_ty: deps.require_dep::<TyUsePureEnc>(decomp)?,
-            referent_caster: deps.require_dep::<GArgsCastEnc<Pure>>(normalized)?,
-            referent_ty: deps.require_dep::<TyUseImpureEnc>(referent)?,
+            referent: MutRefReferentRead::new(deps, decomp)?,
             at_lhs,
         })
     }
@@ -641,19 +631,17 @@ impl<'vir> LaterSnap<'vir> {
             Self::Unchanged => LaterValue::Known(earlier),
             Self::Rebuilt {
                 ref_ty,
-                referent_caster,
-                referent_ty,
+                referent,
                 at_lhs,
             } => vir::with_vcx(|vcx| {
                 let ref_ty = ref_ty.expect_mutref();
                 let earlier = earlier.downcast_ty();
                 let addr = ref_ty.deref_access(earlier);
                 let metadata = ref_ty.metadata_access(earlier);
-                let mut value = referent_ty.ref_to_deep_snap(addr);
+                let mut value = referent.read(addr);
                 if at_lhs {
                     value = vcx.mk_old_lhs_expr(value);
                 }
-                let value = referent_caster.cast_to_caller_ctx(value);
                 LaterValue::Known(ref_ty.prim_to_snap(addr, metadata, value).upcast_ty())
             }),
             Self::Struct { ty, ref fields } => {
@@ -729,7 +717,7 @@ pub(crate) fn with_unknowns<'vir, Curr: 'vir, Next: 'vir>(
 /// Only the result and the arguments are read when reifying (as for
 /// `PledgeExpr::pledge_args`), so that at a call site the callee's generics
 /// in the rest of the expression are substituted.
-fn trait_pledge<'vir, E: TaskEncoder>(
+fn stub_pledge<'vir, E: TaskEncoder>(
     vcx: &'vir vir::VirCtxt<'vir>,
     deps: &mut TaskEncoderDependencies<'vir, E>,
     def_id: DefId,
@@ -753,7 +741,7 @@ fn trait_pledge<'vir, E: TaskEncoder>(
         .skip_binder();
     let read = |local: mir::Local, ty: vir::TypeSnap<'vir>| {
         vcx.mk_lazy_expr(
-            "trait_pledge_arg",
+            "stub_pledge_arg",
             ty,
             Box::new(move |_vcx, lctx: ExprInput<'vir>| lctx.inputs[&local].kind),
         )

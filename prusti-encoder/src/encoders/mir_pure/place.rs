@@ -45,20 +45,10 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                             // though `x` is bound to the old snapshot), so it
                             // is read from the heap.
                             let ty_task = RustTyDecomposition::from_ty(place_ty.ty, self.context);
-                            let inner = ty_task.ty.expect_mutref();
-                            let normalized = inner
-                                .referent
-                                .decompose_compare_normalize(ty_task.ty.params, ty_task.args);
-                            let caster = self
-                                .deps
-                                .require_dep::<crate::GArgsCastEnc<crate::Pure>>(normalized)?;
-                            let inner_ty_task = inner
-                                .referent
-                                .decompose_context(ty_task.ty.params, ty_task.args);
-                            let inner_ty = self
-                                .deps
-                                .require_dep::<crate::encoders::TyUseImpureEnc>(inner_ty_task)?;
-                            caster.cast_to_caller_ctx(inner_ty.ref_to_deep_snap(ref_expr))
+                            crate::encoders::ty::use_impure::MutRefReferentRead::new(
+                                self.deps, ty_task,
+                            )?
+                            .read(ref_expr)
                         } else if e_ty.is_shallow(snap) {
                             // E.g. a mutable reference read out of a type
                             // parameter's snapshot (such as a tuple's field),
