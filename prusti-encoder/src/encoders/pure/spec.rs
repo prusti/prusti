@@ -15,7 +15,7 @@ use vir::{CastType, HasType};
 
 use crate::encoders::{
     MirLocalDefEncTask, MirPureEnc,
-    mir_pure::{MirPureEncOutput, PureKind},
+    mir_pure::{MirPureEncOutput, PureKind, SpecState},
     ty::generics::{GArgs, GParams, identity_params},
 };
 pub struct MirSpecEnc;
@@ -182,6 +182,8 @@ impl<'vir> MirSpecEncOutput<'vir> {
 #[derive(Clone, Copy)]
 struct SpecEncCtx<'vir> {
     enc_mode: MirSpecEncMode<'vir>,
+    /// The state that the specs hold in.
+    state: SpecState,
     context_def_id: DefId,
     substs: ty::GenericArgsRef<'vir>,
 }
@@ -302,16 +304,29 @@ impl TaskEncoder for MirSpecEnc {
             let (pledges, pledges_inherited) = crate::encoders::spec_items(&specs.pledges);
             let pre_ctx = SpecEncCtx {
                 enc_mode,
+                state: SpecState::Pre,
                 context_def_id,
                 substs: substs_for(pres_inherited),
             };
+            // A pure function does not change its arguments, so its
+            // postconditions hold in the state before the call.
+            let is_pure = crate::encoders::is_function_pure(
+                context_def_id,
+                GArgs::new(context_params, context_params.rust_params()),
+            );
             let post_ctx = SpecEncCtx {
                 enc_mode,
+                state: if is_pure {
+                    SpecState::Pre
+                } else {
+                    SpecState::Post
+                },
                 context_def_id,
                 substs: substs_for(posts_inherited),
             };
             let pledge_ctx = SpecEncCtx {
                 enc_mode,
+                state: SpecState::Expiry,
                 context_def_id,
                 substs: substs_for(pledges_inherited),
             };
@@ -474,7 +489,7 @@ impl MirSpecEnc {
             encoding_depth: 0,
             kind: PureKind::Spec {
                 context: ctx.context_def_id,
-                impure: ctx.enc_mode == MirSpecEncMode::Impure,
+                impure: (ctx.enc_mode == MirSpecEncMode::Impure).then_some(ctx.state),
                 shallow_inputs: match ctx.enc_mode {
                     MirSpecEncMode::PureWithoutResult { shallow_inputs } => shallow_inputs,
                     _ => &[],

@@ -227,6 +227,22 @@ impl Modes {
     }
 }
 
+/// The state that a specification encoded for a method's contract holds in.
+/// Its arguments are bound to their snapshots before the call and its result
+/// to its snapshot when the function returns (see `MirSpecEncMode::Impure`).
+/// A snapshot holds the values behind its mutable references in that state,
+/// not in the one the specification is about (see `Enc::stale_input`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpecState {
+    /// A precondition, before the call; also a postcondition of a pure
+    /// function, which does not change its arguments.
+    Pre,
+    /// A postcondition, after the call.
+    Post,
+    /// A pledge, when the borrow of the result expires.
+    Expiry,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PureKind<'vir> {
     /// The closure passed to a quantifier or to `spec_block`, encoded as part
@@ -251,9 +267,11 @@ pub enum PureKind<'vir> {
     /// instantiated accordingly.
     Spec {
         context: DefId,
-        /// Whether the specification belongs to an impure function (see
-        /// `Enc::impure_context`).
-        impure: bool,
+        /// For a specification encoded for a method's contract (see
+        /// `Enc::impure_context` and `MirSpecEncMode::Impure`), the state it
+        /// holds in; `None` for one encoded in pure code (a pure function's
+        /// definition, or the axioms of a trait method).
+        impure: Option<SpecState>,
         /// The inputs (arguments and result, as locals of the
         /// specification) that it is given only the shallow snapshot of (see
         /// `MirSpecEncMode::PureWithoutResult`).
@@ -270,6 +288,9 @@ struct BodySetup<'vir> {
     /// The item whose generic parameters the body's types are expressed in.
     context_def_id: DefId,
     impure_context: bool,
+    /// The state that the body holds in, if it is a specification encoded
+    /// for a method's contract (see `PureKind::Spec`).
+    spec_state: Option<SpecState>,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
@@ -320,8 +341,15 @@ impl<'vir> PureKind<'vir> {
             },
             impure_context: matches!(
                 self,
-                PureKind::Spec { impure: true, .. } | PureKind::SpecBlock(..)
+                PureKind::Spec {
+                    impure: Some(_),
+                    ..
+                } | PureKind::SpecBlock(..)
             ),
+            spec_state: match self {
+                PureKind::Spec { impure, .. } => impure,
+                _ => None,
+            },
             captures: matches!(self, PureKind::Closure { .. } | PureKind::Trigger { .. }).then(
                 || {
                     let closure_ty = body.local_decls[ty::CAPTURE_STRUCT_LOCAL].ty.peel_refs();
@@ -497,6 +525,9 @@ struct Enc<'vir: 'enc, 'enc> {
     /// block in one, whose heap holds the values behind `&mut` arguments: only
     /// there can a dereference of one read the value, through its predicate.
     impure_context: bool,
+    /// The state that the body holds in, if it is a specification encoded
+    /// for a method's contract (see `PureKind::Spec`).
+    spec_state: Option<SpecState>,
     /// For a spec closure, the modes its body reads each capture in (see
     /// [`MirPureEncOutput::captures`]); `None` for other bodies.
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
@@ -601,6 +632,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         let BodySetup {
             context_def_id,
             impure_context,
+            spec_state,
             captures,
             trigger,
             shallow_inputs,
@@ -621,6 +653,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             unreachable_functions: Vec::new(),
             modes: Modes::empty(),
             impure_context,
+            spec_state,
             captures,
             trigger,
             shallow_inputs,

@@ -69,6 +69,7 @@ fn in_spec(t: (S<'_>, i32)) {}
 
 trait Tr {
     #[ensures({ let r = s.0; result == old(*r) })] //~ ERROR: dereference of the mutable reference `&mut i32` in pure code, whose snapshot does not hold the value behind it
+    //~^ ERROR: read from an argument in a postcondition outside of `old`
     fn get<'a>(&self, s: (&'a mut i32, i32)) -> i32;
 }
 

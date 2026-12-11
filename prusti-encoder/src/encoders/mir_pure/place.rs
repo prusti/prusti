@@ -198,6 +198,9 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             }
         };
         let local_ty = mir::PlaceTy::from_ty(self.body.local_decls[local].ty);
+        if self.stale_input(local, modes) {
+            self.check_stale_read(local, local_ty, place.projection)?;
+        }
         self.encode_projection(
             curr_ver,
             local_ty,
@@ -205,6 +208,70 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             place.projection,
             modes,
         )
+    }
+
+    /// Whether the body's inputs supply `local`, read in `modes`, as its
+    /// snapshot in another state than the one a specification encoded for a
+    /// method's contract holds in (see `SpecState`): an argument outside of
+    /// `old` in a postcondition or pledge, and the result in a pledge. The
+    /// spec item of a postcondition or a pledge takes the result as its last
+    /// argument.
+    fn stale_input(&self, local: mir::Local, modes: Modes) -> bool {
+        if self.body.local_kind(local) != mir::LocalKind::Arg {
+            return false;
+        }
+        let is_result = local.as_usize() == self.body.arg_count;
+        match self.spec_state {
+            None | Some(SpecState::Pre) => false,
+            Some(SpecState::Post) => !is_result && !modes.contains(Modes::OLD),
+            Some(SpecState::Expiry) => is_result || !modes.contains(Modes::OLD),
+        }
+    }
+
+    /// Rejects a read of `projection` from the stale input `local` of type
+    /// `local_ty` (see `stale_input`) that holds a mutable reference: the
+    /// values behind it in the snapshot are those of the input's state, which
+    /// differ from those the specification is about, and from those that a
+    /// call through a trait binds the input to (see `trait_fn::LaterSnap`).
+    /// A read through the dereference of a mutable reference is fine: it
+    /// reads the value behind it from the current heap.
+    fn check_stale_read(
+        &self,
+        local: mir::Local,
+        local_ty: mir::PlaceTy<'vir>,
+        projection: &[mir::PlaceElem<'vir>],
+    ) -> EncodeResult<'vir, (), MirPureEnc> {
+        let mut place_ty = local_ty;
+        for &elem in projection {
+            if matches!(elem, mir::ProjectionElem::Deref)
+                && matches!(place_ty.ty.kind(), TyKind::Ref(.., ty::Mutability::Mut))
+            {
+                return Ok(());
+            }
+            place_ty = place_ty.projection_ty(self.vcx.tcx(), elem);
+        }
+        if !RustTyDecomposition::from_ty(place_ty.ty, self.context)
+            .ty
+            .has_deep_snapshot
+        {
+            return Ok(());
+        }
+        let read = match self.spec_state {
+            Some(SpecState::Expiry) if local.as_usize() == self.body.arg_count => {
+                "the result in a pledge"
+            }
+            Some(SpecState::Expiry) => "an argument in a pledge outside of `old`",
+            _ => "an argument in a postcondition outside of `old`",
+        };
+        Err(EncodeFullError::unsupported(
+            format!(
+                "use of a value of type `{}`, which holds a mutable reference, read from {read}; \
+                 to read the value behind the reference, dereference it (e.g. `*x`), \
+                 or read an argument's value before the call inside `old`",
+                place_ty.ty
+            ),
+            vec![self.current_span()],
+        ))
     }
 
     /// Applies `projection` to `base`, an encoded place of type `base_ty`,
