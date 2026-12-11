@@ -279,13 +279,13 @@ impl<'vir> WandEncOutput<'vir> {
         })
     }
 
-    pub fn call_wands<E: TaskEncoder>(
+    pub(crate) fn call_wands<E: TaskEncoder>(
         &self,
         arguments: &[vir::ExprSnap<'vir>],
-        label_pre: &'vir str,
-        label_post: &'vir str,
+        (label_pre, label_post): (&'vir str, &'vir str),
         call_ctx: GArgs<'vir>,
         visitor: &mut ImpureEncVisitor<'vir, '_, E>,
+        blocks_input: impl Fn(WandRhsKey) -> bool,
     ) -> Vec<vir::Wand<'vir>> {
         let result = visitor
             .vcx
@@ -297,9 +297,12 @@ impl<'vir> WandEncOutput<'vir> {
         });
         let args = PledgeExpr::pledge_args(result, args);
         let mut wands = Vec::new();
-        for wand_data in self.viper_wands() {
+        for wand_data in &self.wands {
+            if !wand_data.rhs.iter().copied().any(&blocks_input) {
+                continue;
+            }
             let Some(wand) = self.mk_wand(
-                &wand_data,
+                wand_data,
                 args,
                 Some(label_pre),
                 Some(call_ctx),
@@ -543,20 +546,18 @@ impl<'vir> WandEncOutput<'vir> {
         // A wand gives back its sources only once all of its targets have
         // expired. That matches the signature only if each source with
         // resources flows into each target with resources.
-        for wand_data in &wands {
-            let sources = wand_data
-                .rhs
-                .iter()
-                .filter(|g| has_resources((**g).into()))
-                .collect::<Vec<_>>();
+        for wand_data in &mut wands {
+            // The call can expire a resourceless source before the sources
+            // for which the wand returns permissions.
+            wand_data.rhs.retain(|g| has_resources((*g).into()));
             let targets = wand_data
                 .lhs
                 .iter()
                 .filter(|g| has_resources(**g))
                 .collect::<Vec<_>>();
-            let precise = sources.iter().all(|source| {
+            let precise = wand_data.rhs.iter().all(|source| {
                 let mut targets = targets.iter();
-                targets.all(|target| edges.contains(&(**source, **target)))
+                targets.all(|target| edges.contains(&(*source, **target)))
             });
             if !precise {
                 return Err(
