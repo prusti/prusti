@@ -10,7 +10,7 @@ use super::{
     RustTy, RustTyDecomposition, ViperTyDatas,
     data::*,
     generics::{GenericParams, GenericParamsEnc},
-    indirect::{IndirectPredicatesEnc, PrustiPcgCtxt},
+    indirect::{IndirectPredicatesEnc, PrustiPcgCtxt, frame_order},
     pure::*,
 };
 
@@ -317,10 +317,13 @@ impl<'vir> PredicateBuilder<'vir> {
         let ref_self_decl = inner.ref_self_decl();
         let args = (ref_self_decl.ty(), params.ty_args(), params.const_args());
         let ref_to_pred = inner.predicate_ident("", args);
+        // As in `TyPureBuilder::new`, the depth is separated by a `$`: the
+        // names `deep_snap` and `shallow_snap` would be those of the `snap`
+        // function of the types `Foo_deep` and `Foo_shallow` next to `Foo`.
         let (ref_to_deep_snap, ref_to_shallow_snap) = if ty.has_deep_snapshot {
             (
-                inner.function_ident("deep_snap", args, deep_snapshot),
-                inner.function_ident("shallow_snap", args, shallow_snapshot),
+                inner.function_ident("snap$deep", args, deep_snapshot),
+                inner.function_ident("snap$shallow", args, shallow_snapshot),
             )
         } else {
             let snap = inner.function_ident("snap", args, shallow_snapshot);
@@ -395,11 +398,12 @@ impl<'vir> PredicateBuilder<'vir> {
             let indirect = deps.require_dep::<IndirectPredicatesEnc>(proj)?;
             pres.extend(
                 indirect
-                    .applications()
-                    .map(|pred| pred.reify(self.vcx, shallow_snap)),
+                    .predicates
+                    .iter()
+                    .map(|pred| (pred.depth, pred.application.reify(self.vcx, shallow_snap))),
             );
         }
-        Ok(pres)
+        Ok(frame_order(pres))
     }
 
     /// Creates the `deep_snap` function, sets the precondition to

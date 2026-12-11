@@ -393,7 +393,13 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
 
             mir::Rvalue::Ref(_reg, _kind, place) => Ok(match rvalue_ty.kind() {
                 TyKind::Ref(.., ty::Mutability::Not) => {
-                    let (address, snap, _, _) = self.encode_place_with_snap((*place).into())?;
+                    // The reference keeps the shallow snapshot of the
+                    // referent, a value of its type parameter. The deep one
+                    // would need the predicates of the values behind the
+                    // mutable references in the place, which are not held
+                    // while they are borrowed.
+                    let (address, snap, _, _) =
+                        self.encode_place_with_snap_at_depth((*place).into(), SnapDepth::Shallow)?;
                     let metadata = address.expr.metadata;
                     let metadata =
                         metadata.unwrap_or_else(|| self.expect_thin_ptr_metadata(rvalue_ty));
@@ -1391,9 +1397,9 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
 
     /// Like `encode_place_with_snap`, reading the snapshot of the given depth:
     /// the deep one where the value is observed, e.g. by a pure function or a
-    /// spec, and the shallow one, for a value
-    /// that is assigned, as `method_assign` sets the shallow snapshot of the
-    /// destination.
+    /// spec, and the shallow one where only that is kept: for a value that is
+    /// assigned, as `method_assign` sets the shallow snapshot of the
+    /// destination, and for the referent of a shared reference.
     fn encode_place_with_snap_at_depth(
         &mut self,
         place: Place<'vir>,

@@ -81,6 +81,23 @@ pub struct IndirectPredicate<'vir> {
     /// snapshot is expected to be a heap read, so the path from the holder to
     /// each referent is also read at the label.
     pub unchanged: UnchangedOutput<'vir>,
+    /// The number of mutable references dereferenced to locate the referents
+    /// the application holds. The application reads the referents of those
+    /// references, which predicates of smaller depth hold, so it is
+    /// well-defined after them (see `frame_order`).
+    pub depth: usize,
+}
+
+/// Orders `predicates`, given with their depths, so that each is framed by the
+/// ones before it: an inner referent is located through the snapshot of an
+/// outer one, whose predicate has a smaller depth (see
+/// `IndirectPredicate::depth`). Keeps the order of predicates of equal depth.
+pub fn frame_order<T>(predicates: impl IntoIterator<Item = (usize, T)>) -> Vec<T> {
+    predicates
+        .into_iter()
+        .sorted_by_key(|(depth, _)| *depth)
+        .map(|(_, predicate)| predicate)
+        .collect()
 }
 
 /// The variants of an enum value, given by their discriminants and the
@@ -226,6 +243,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         predicates.push(IndirectPredicate {
                             application,
                             unchanged,
+                            depth: 0,
                         });
                     }
                     // Collect the indirect predicates of the referent itself
@@ -264,6 +282,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                                         },
                                     ),
                                 ),
+                                depth: inner.depth + 1,
                             }
                         }));
                     }
@@ -293,6 +312,7 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         predicates.push(IndirectPredicate {
                             application,
                             unchanged,
+                            depth: inner.depth,
                         });
                     }
                 }
@@ -312,41 +332,68 @@ impl TaskEncoder for IndirectPredicatesEnc {
                         return Ok(((), IndirectPredicatesEncOutputRef::default()));
                     }
 
-                    let application = vcx.mk_lazy_expr(
-                        "enum_variant_indirect",
-                        vir::TYPE_BOOL,
-                        Box::new({
-                            let variant_preds = variant_preds.clone();
-                            move |vcx, self_expr: vir::ExprGenSnap<_, _>| {
+                    // One application for each depth of the fields'
+                    // predicates, so that they can be ordered like those of
+                    // a struct (see `frame_order`).
+                    let depths = variant_preds
+                        .iter()
+                        .flat_map(|(_, fields)| fields.iter().map(|(_, inner)| inner.depth))
+                        .sorted()
+                        .dedup()
+                        .collect::<Vec<_>>();
+                    for depth in depths {
+                        let variant_preds = variant_preds
+                            .iter()
+                            .map(|(discr, fields)| {
+                                let fields = fields
+                                    .iter()
+                                    .filter(|(_, inner)| inner.depth == depth)
+                                    .copied()
+                                    .collect();
+                                (*discr, fields)
+                            })
+                            .collect::<Vec<_>>();
+                        let application = vcx.mk_lazy_expr(
+                            "enum_variant_indirect",
+                            vir::TYPE_BOOL,
+                            Box::new({
+                                let variant_preds = variant_preds.clone();
+                                move |vcx, self_expr: vir::ExprGenSnap<_, _>| {
+                                    variant_case_split(
+                                        vcx,
+                                        discr_fns,
+                                        self_expr.downcast_ty(),
+                                        &variant_preds,
+                                        |field_snap, inner| {
+                                            inner.application.reify(vcx, field_snap)
+                                        },
+                                    )
+                                    .kind
+                                }
+                            }),
+                        );
+                        let unchanged = vcx.mk_lazy_expr(
+                            "enum_variant_indirect_unchanged",
+                            vir::TYPE_BOOL,
+                            Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
                                 variant_case_split(
                                     vcx,
                                     discr_fns,
                                     self_expr.downcast_ty(),
                                     &variant_preds,
-                                    |field_snap, inner| inner.application.reify(vcx, field_snap),
+                                    |field_snap, inner| {
+                                        inner.unchanged.reify(vcx, (field_snap, label))
+                                    },
                                 )
                                 .kind
-                            }
-                        }),
-                    );
-                    let unchanged = vcx.mk_lazy_expr(
-                        "enum_variant_indirect_unchanged",
-                        vir::TYPE_BOOL,
-                        Box::new(move |vcx, (self_expr, label): UnchangedInput<'vir>| {
-                            variant_case_split(
-                                vcx,
-                                discr_fns,
-                                self_expr.downcast_ty(),
-                                &variant_preds,
-                                |field_snap, inner| inner.unchanged.reify(vcx, (field_snap, label)),
-                            )
-                            .kind
-                        }),
-                    );
-                    predicates.push(IndirectPredicate {
-                        application,
-                        unchanged,
-                    });
+                            }),
+                        );
+                        predicates.push(IndirectPredicate {
+                            application,
+                            unchanged,
+                            depth,
+                        });
+                    }
                 }
             };
             Ok(((), IndirectPredicatesEncOutputRef { predicates }))

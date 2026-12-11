@@ -6,7 +6,8 @@ use crate::encoders::{
         RustTyDecomposition,
         generics::{GArgs, GArgsTyEnc, GParams, GenericParamsEnc},
         indirect::{
-            IndirectPredicatesEnc, IndirectPredicatesEncOutputRef, projection_for_generalized_idx,
+            IndirectPredicatesEnc, IndirectPredicatesEncOutputRef, frame_order,
+            projection_for_generalized_idx,
         },
     },
 };
@@ -244,17 +245,46 @@ impl<'vir> WandEncOutput<'vir> {
         )
     }
 
+    /// The predicates of `nodes`, each given the snapshot `snap` of its local,
+    /// in an order in which each is framed by the ones before it (see
+    /// `frame_order`): an inner referent may be located through an outer one
+    /// that belongs to another of the nodes.
+    fn encode_predicates_for_function_shape_nodes(
+        &self,
+        vcx: &'vir vir::VirCtxt<'vir>,
+        deps: &mut TaskEncoderDependencies<'vir, impl TaskEncoder>,
+        nodes: impl IntoIterator<Item = impl Into<FunctionShapeNode<Generalized>>>,
+        call_ctx: WandCallContext<'vir>,
+        mut snap: impl FnMut(mir::Local) -> vir::ExprSnap<'vir>,
+    ) -> Vec<vir::ExprBool<'vir>> {
+        use vir::Reify;
+        let mut predicates = Vec::new();
+        for g in nodes {
+            let g = g.into();
+            let Some(indirect) =
+                self.indirect_predicates_for_function_shape_node(vcx, deps, g, call_ctx)
+            else {
+                continue;
+            };
+            let local_snap = snap(g.mir_local());
+            for predicate in indirect.predicates {
+                let application = predicate.application.reify(vcx, local_snap);
+                predicates.push((predicate.depth, application));
+            }
+        }
+        frame_order(predicates)
+    }
+
     pub fn indirect_pres<'a, E: TaskEncoder>(
         &'a self,
         vcx: &'vir vir::VirCtxt<'vir>,
         local_defs: &'a MirLocalDefEncOutput<'vir>,
         deps: &'a mut TaskEncoderDependencies<'vir, E>,
     ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
-        self.inputs().filter_map(|g| {
-            self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
-                local_defs[i].impure_shallow_snap
-            })
+        self.encode_predicates_for_function_shape_nodes(vcx, deps, self.inputs(), None, |i| {
+            local_defs[i].impure_shallow_snap
         })
+        .into_iter()
     }
 
     pub fn indirect_posts<'a, E: TaskEncoder>(
@@ -268,15 +298,15 @@ impl<'vir> WandEncOutput<'vir> {
         // encoded as part of the postcondition of the function (in contrast,
         // the predicates for the blocked inputs will appear on the right-hand
         // side of a magic wand in the postcondition).
+        let blocked_inputs = self.blocked_inputs();
         let unblocked_input_posts = self
-            .inputs()
-            .filter(|i| !self.blocked_inputs().contains(i))
-            .filter_map(|lp| {
-                self.encode_predicates_for_function_shape_node(vcx, deps, lp, None, |i| {
-                    vcx.mk_old_expr(local_defs[i].impure_shallow_snap)
-                })
-            })
-            .collect::<Vec<_>>()
+            .encode_predicates_for_function_shape_nodes(
+                vcx,
+                deps,
+                self.inputs().filter(|i| !blocked_inputs.contains(i)),
+                None,
+                |i| vcx.mk_old_expr(local_defs[i].impure_shallow_snap),
+            )
             .into_iter();
 
         unblocked_input_posts.chain(self.indirect_output_posts(vcx, local_defs, deps))
@@ -313,11 +343,10 @@ impl<'vir> WandEncOutput<'vir> {
         local_defs: &'a MirLocalDefEncOutput<'vir>,
         deps: &'a mut TaskEncoderDependencies<'vir, E>,
     ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
-        self.outputs().filter_map(|g| {
-            self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
-                local_defs[i].impure_shallow_snap
-            })
+        self.encode_predicates_for_function_shape_nodes(vcx, deps, self.outputs(), None, |i| {
+            local_defs[i].impure_shallow_snap
         })
+        .into_iter()
     }
 
     /// The wands of the function's contract, carrying `pledges`.
@@ -409,15 +438,13 @@ impl<'vir> WandEncOutput<'vir> {
             }
             None => pledge.expr(pledge_args),
         };
-        let rhs = wand_data
-            .rhs
-            .iter()
-            .filter_map(|g| {
-                self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
-                    pledge_args[i]
-                })
-            })
-            .collect::<Vec<_>>();
+        let rhs = self.encode_predicates_for_function_shape_nodes(
+            vcx,
+            deps,
+            wand_data.rhs.iter().copied(),
+            call_ctx,
+            |i| pledge_args[i],
+        );
         let (pledges, pledge_args) = match &pledges {
             WandPledges::Own => (wand_data.pledges.as_slice(), pledge_args),
             WandPledges::Replaced(pledge) => {
@@ -445,12 +472,15 @@ impl<'vir> WandEncOutput<'vir> {
             return None;
         }
         let rhs = vcx.mk_conj(&rhs);
-        let lhs = wand_data.lhs.iter().filter_map(|g| {
-            self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
-                pledge_args[i]
-            })
-        });
+        let lhs = self.encode_predicates_for_function_shape_nodes(
+            vcx,
+            deps,
+            wand_data.lhs.iter().copied(),
+            call_ctx,
+            |i| pledge_args[i],
+        );
         let lhs = lhs
+            .into_iter()
             .chain(pledges.iter().filter_map(|pledge| {
                 let obligation = pledge.expiry_obligation.as_ref()?;
                 Some(pledge_expr(obligation, pledge_args))

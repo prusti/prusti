@@ -363,6 +363,14 @@ impl<'vir> TyUsePureRef<'vir> {
         let shallow_ty = self.to_shallow.map(|_| self.shallow_snapshot);
         SnapDepth::of(snap, shallow_ty) == SnapDepth::Shallow
     }
+
+    /// The shallow snapshot of `snap`, which is either snapshot.
+    pub fn shallow_snap_of<Curr, Next>(
+        &self,
+        snap: vir::ExprGenSnap<'vir, Curr, Next>,
+    ) -> vir::ExprGenSnap<'vir, Curr, Next> {
+        to_shallow(self.to_shallow.map(|f| (f, self.shallow_snapshot)), snap)
+    }
 }
 
 /// The shallow snapshot of `snap`, given the conversion and the type of the

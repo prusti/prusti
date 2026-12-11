@@ -19,6 +19,51 @@ fn f(t: (S<'_>, i32)) -> i32 {
     get_s(t.0) //~ ERROR: passing `S<'_>` to a pure function from a place that does not hold the values behind its mutable references
 }
 
+// The result of a pure function has a deep snapshot too.
+#[pure]
+fn first(t: (S<'_>, i32)) -> S<'_> {
+    t.0 //~ ERROR: returning `S<'_>` from a place that does not hold the values behind its mutable references
+}
+
+pub struct K<'a> {
+    pub r: &'a mut i32,
+    pub k: i32,
+}
+
+// A local that some branch leaves with a shallow snapshot is shallow after the
+// join, which only uses that need the values behind its mutable references
+// cannot handle.
+#[pure]
+fn join_k(b: bool, t: (K<'_>, i32), s: K<'_>) -> i32 {
+    let x = if b { t.0 } else { s };
+    x.k
+}
+
+#[pure]
+#[requires(t.0.k == 3 && s.k == 4)]
+#[ensures(result == 3)]
+fn join_k_client(t: (K<'_>, i32), s: K<'_>) -> i32 {
+    join_k(true, t, s)
+}
+
+#[pure]
+#[requires(t.0.k == 3 && s.k == 4)]
+#[ensures(result == 3)] //~ ERROR: postcondition might not hold
+fn join_k_client_wrong(t: (K<'_>, i32), s: K<'_>) -> i32 {
+    join_k(false, t, s)
+}
+
+#[pure]
+fn join_deref(b: bool, t: (K<'_>, i32), s: K<'_>) -> i32 {
+    let x = if b { t.0 } else { s };
+    *x.r //~ ERROR: dereference of the mutable reference `&mut i32` in pure code, whose snapshot does not hold the value behind it
+}
+
+#[pure]
+fn join_result<'a>(b: bool, t: (S<'a>, i32), s: S<'a>) -> S<'a> {
+    if b { t.0 } else { s } //~ ERROR: returning `S<'_>` from a place that does not hold the values behind its mutable references
+}
+
 #[requires(get_s(t.0) == 1)] //~ ERROR: passing `S<'_>` to a pure function from a place that does not hold the values behind its mutable references
 fn in_spec(t: (S<'_>, i32)) {}
 

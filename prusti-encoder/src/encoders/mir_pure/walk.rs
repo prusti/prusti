@@ -30,9 +30,21 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             return Ok(self.ty_use(result_ty)?.unreachable_to_snap());
         };
         let ret_version = res.versions[&result_local];
+        let ex = self.mk_local_ex(ret_version);
+        let result_ty = self.body.local_decls[result_local].ty;
+        let result_ty_use = self.ty_use(result_ty)?;
+        if result_ty_use.is_shallow(ex)
+            && self.get_ty_for_local(result_local)? == result_ty_use.snapshot
+        {
+            // The result is a shallow snapshot (see `Enc::merge`), but the
+            // function returns the deep one.
+            return Err(EncodeFullError::unsupported(
+                shallow_place_message(format!("returning `{result_ty}`")),
+                vec![self.body.source_info(ret_version.location).span],
+            ));
+        }
         self.uses.read(result_local, ret_version.index);
 
-        let ex = self.mk_local_ex(ret_version);
         Ok(self.close_fragment(res, ex))
     }
 
@@ -374,10 +386,15 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
 /// snapshot, which it does not have (see `FunctionCallEncOutput::shallow_arg`).
 fn shallow_arg_message<'vir>(arg: &mir::Operand<'vir>, body: &mir::Body<'vir>) -> String {
     let ty = vir::with_vcx(|vcx| arg.ty(body, vcx.tcx()));
+    shallow_place_message(format!("passing `{ty}` to a pure function"))
+}
+
+/// The error for `what`, a use of a value that needs its deep snapshot, where
+/// the value only has its shallow one.
+fn shallow_place_message(what: String) -> String {
     format!(
-        "passing `{ty}` to a pure function from a place that does not hold the values behind its \
-         mutable references (e.g. a tuple, a field of generic type, another reference, or an \
-         argument of a trait method's implementation whose type is a type parameter in the \
-         trait, e.g. `Self`)"
+        "{what} from a place that does not hold the values behind its mutable references (e.g. \
+         a tuple, a field of generic type, another reference, or an argument of a trait \
+         method's implementation whose type is a type parameter in the trait, e.g. `Self`)"
     )
 }

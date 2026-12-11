@@ -9,7 +9,8 @@ pub(super) struct Version<'vir> {
     /// Distinguishes the versions of a local. Version 0 of an input is the
     /// value supplied at instantiation (see `ExprInput::inputs`).
     pub(super) index: usize,
-    /// Where the version is created, which only serves its name.
+    /// Where the version is created, which serves its name and the span of
+    /// an error about its value.
     pub(super) location: mir::Location,
     /// The variable bound to the version, or `None` if the local is declared
     /// (by `StorageLive`) but not yet assigned.
@@ -248,13 +249,15 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         })
     }
 
-    /// The pair of the values of `mod_locals` at the end of `branch`.
+    /// The pair of the values of `mod_locals` at the end of `branch`, each
+    /// as the snapshot of its type in `mod_tys` (see `Enc::merge`).
     pub(super) fn branch_pair(
         &mut self,
         tuple_ref: &PairUse<'vir>,
         mod_locals: &[mir::Local],
+        mod_tys: &[vir::TypeSnap<'vir>],
         branch: Option<Fragment<'vir>>,
-    ) -> ExprRetAny<'vir, vir::Pair> {
+    ) -> EncodeResult<'vir, ExprRetAny<'vir, vir::Pair>, MirPureEnc> {
         let Some(branch) = branch else {
             // Silicon can reuse a function's postcondition across expressions
             // containing the same application. Give each branch its own
@@ -274,17 +277,23 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                 None,
                 None,
             ));
-            return unreachable.call()();
+            return Ok(unreachable.call()());
         };
         let tuple_args = mod_locals
             .iter()
-            .map(|local| {
+            .zip(mod_tys)
+            .map(|(local, elem_ty)| {
                 let version = branch.versions[local];
                 self.uses.read(*local, version.index);
-                self.mk_local_ex(version)
+                let snap = self.mk_local_ex(version);
+                if snap.ty() == *elem_ty {
+                    return Ok(snap);
+                }
+                let ty = self.ty_use(self.body.local_decls[*local].ty)?;
+                Ok(ty.shallow_snap_of(snap))
             })
-            .collect::<Vec<_>>();
-        self.close_fragment(branch, tuple_ref.mk_cons(&tuple_args))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(self.close_fragment(branch, tuple_ref.mk_cons(&tuple_args)))
     }
 
     /// Merges the branches of a conditional at `location` into `fragment`,
@@ -331,15 +340,29 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             .dedup()
             .filter(|local| completing().all(|branch| branch.versions[local].decl.is_some()))
             .collect::<Vec<_>>();
+        // A local that some branch leaves with only its shallow snapshot
+        // (e.g. one read out of a tuple) is merged as the shallow snapshot,
+        // to which the other branches' deep snapshots are converted: after
+        // the join, the values behind its mutable references are unknown,
+        // and a use that needs them is reported where it occurs.
         let mod_tys = mod_locals
             .iter()
-            .map(|l| Ok(self.get_ty_for_local(*l)?.as_dyn()))
-            .collect::<Result<_, _>>()?;
-        let tuple_ref = self.deps.require_dep::<PairUseEnc>(mod_tys)?;
+            .map(|local| {
+                let ty = self.get_ty_for_local(*local)?;
+                if completing().all(|branch| branch.versions[local].decl.unwrap().ty == ty) {
+                    return Ok(ty);
+                }
+                let local_ty = self.ty_use(self.body.local_decls[*local].ty)?;
+                Ok(local_ty.shallow_snapshot)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let tuple_ref = self
+            .deps
+            .require_dep::<PairUseEnc>(mod_tys.iter().map(|ty| ty.as_dyn()).collect())?;
 
-        let mut phi_expr = self.branch_pair(&tuple_ref, &mod_locals, otherwise);
+        let mut phi_expr = self.branch_pair(&tuple_ref, &mod_locals, &mod_tys, otherwise)?;
         for (cond, branch) in branches {
-            let branch = self.branch_pair(&tuple_ref, &mod_locals, branch);
+            let branch = self.branch_pair(&tuple_ref, &mod_locals, &mod_tys, branch)?;
             phi_expr = self.vcx.mk_ternary_expr(cond, branch, phi_expr);
         }
 

@@ -607,13 +607,18 @@ impl<'vir> TyPureBuilder<'vir> {
             TySpecifics::Primitive(prim) if prim.is_bool() => vir::TYPE_BOOL.upcast_ty(),
             _ => DomainIdnSnap::new(name, 0)(),
         };
+        // The names of the shallow snapshot and its conversion are separated
+        // from the type's name by a `$`, which a type's name contains only in
+        // the pairs that `ViperIdent::sanitize` writes. Joined by `_`, they
+        // could be the names of the snapshots of other types (e.g. of
+        // `Foo_shallow` next to `Foo`).
         let shallow = ty.has_deep_snapshot.then(|| {
-            let name = vir::ViperIdent::new(vir::vir_format!(vcx, "{name}_shallow"));
+            let name = vir::ViperIdent::new(vir::vir_format!(vcx, "{name}$shallow"));
             (name, DomainIdnSnap::new(name, 0)())
         });
         let to_shallow = shallow.map(|(_, shallow_type)| {
             FunctionIdn::new(
-                vir::ViperIdent::new(vir::vir_format!(vcx, "{name}_to_shallow")),
+                vir::ViperIdent::new(vir::vir_format!(vcx, "{name}$to_shallow")),
                 self_type.downcast_ty(),
                 shallow_type.downcast_ty(),
             )
