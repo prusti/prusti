@@ -13,11 +13,14 @@ use crate::encoders::{
 };
 use pcg::borrow_pcg::{
     FunctionData, FunctionShape, FunctionShapeInput, FunctionShapeNode, FunctionShapeOutput,
-    MakeFunctionShapeError, region_projection::Generalized, state::BorrowsState,
+    GeneralizedLifetime, MakeFunctionShapeError,
+    region_projection::{ExtractRegionsCtxt, Generalized},
+    state::BorrowsState,
 };
 use prusti_interface::PrustiError;
 use prusti_rustc_interface::{
     data_structures::fx::{FxHashMap, FxHashSet},
+    index::IndexVec,
     middle::{mir, ty},
     span::def_id::DefId,
 };
@@ -580,9 +583,9 @@ impl<'vir> WandData<'vir> {
         Self { rhs, lhs, pledges }
     }
 
-    /// The arguments the wand gives back.
-    pub fn given_back(&self) -> FxHashSet<mir::Local> {
-        self.rhs.iter().map(|g| g.mir_local()).collect()
+    /// The lifetime projections of the arguments that the wand gives back.
+    pub fn given_back(&self) -> impl Iterator<Item = WandRhsKey> + '_ {
+        self.rhs.iter().copied()
     }
 }
 
@@ -751,12 +754,22 @@ impl<'vir> WandEncOutput<'vir> {
             .collect()
     }
 
-    /// The arguments with a lifetime projection blocked by the result, which
-    /// are only given back once a borrow of the result expires.
-    pub fn blocked_args(&self) -> FxHashSet<mir::Local> {
-        self.blocked_inputs()
-            .iter()
-            .map(|input| input.mir_local())
+    /// The lifetimes of `inputs`, each with its argument, as they appear in
+    /// the identity signature (see `fn_sig`).
+    pub fn input_lifetimes(
+        &self,
+        vcx: &'vir vir::VirCtxt<'vir>,
+        inputs: impl IntoIterator<Item = FunctionShapeInput<Generalized>>,
+    ) -> FxHashSet<(mir::Local, GeneralizedLifetime<'vir>)> {
+        let sig = self.fn_sig(vcx, None);
+        inputs
+            .into_iter()
+            .map(|input| {
+                let ty = FunctionShapeNode::from(input).ty(sig);
+                let lifetimes: IndexVec<_, GeneralizedLifetime<'vir>> =
+                    vcx.tcx().extract_regions(ty);
+                (input.mir_local(), lifetimes[input.region_idx()])
+            })
             .collect()
     }
 

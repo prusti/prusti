@@ -1,7 +1,7 @@
-use pcg::borrow_pcg::FunctionData;
+use pcg::borrow_pcg::{FunctionData, GeneralizedLifetime, region_projection::ExtractRegionsCtxt};
 use prusti_interface::specs::is_spec_fn;
 use prusti_rustc_interface::{
-    data_structures::fx::FxHashSet,
+    index::IndexVec,
     middle::{mir, ty},
     span::def_id::DefId,
 };
@@ -12,7 +12,8 @@ use vir::{CastType, FunctionIdn, HasType, MethodIdn, ViperIdent, vir_format_iden
 
 use crate::encoders::{
     FunctionCallEnc, MirLocalDefEnc, MirLocalDefEncTask, MirSpecEnc, TyUsePureEnc, WandEnc,
-    WandEncTask, WandPledges,
+    WandEncOutput, WandEncTask, WandPledges,
+    impure::fn_wand::WandData,
     mir_fn::CallTaskDescription,
     mir_pure::{ExprInput, MirPureEncOutput},
     pure::spec::{EncodedPledge, MirSpecEncMode, PledgeExpr},
@@ -432,13 +433,7 @@ impl TaskEncoder for TraitFnEnc {
                 // attached even if the trait has no pledges, since the impls'
                 // own pledges constrain it too (see `TraitImplItemEnc`).
                 let stub_pledge = match wands.viper_wands().as_slice() {
-                    [wand] => Some(stub_pledge(
-                        vcx,
-                        deps,
-                        def_id,
-                        pledge_func,
-                        &wand.given_back(),
-                    )?),
+                    [wand] => Some(stub_pledge(vcx, deps, def_id, pledge_func, &wands, wand)?),
                     _ => None,
                 };
                 wand_pledges = WandPledges::Replaced(stub_pledge);
@@ -456,16 +451,17 @@ impl TaskEncoder for TraitFnEnc {
                 ));
                 // The arguments after the call: what the result borrows is only
                 // given back once the borrow expires.
-                let sig = tcx.fn_sig(def_id).instantiate_identity().skip_binder();
-                let blocked = wands.blocked_args();
+                let sig = wands.fn_sig(vcx, None);
+                let blocked = wands.input_lifetimes(vcx, wands.blocked_inputs());
                 let pre_args = local_defs
                     .args()
                     .map(|arg| vcx.mk_old_expr(arg.impure_snap))
                     .collect::<Vec<_>>();
                 let mut later_args = Vec::with_capacity(pre_args.len());
                 for (idx, (pre, decl)) in pre_args.iter().zip(&func_args_later).enumerate() {
-                    let held = !blocked.contains(&mir::Local::from_usize(idx + 1));
-                    let later = LaterSnap::new(deps, sig.inputs()[idx], def_id, held, false)?;
+                    let local = mir::Local::from_usize(idx + 1);
+                    let held = |lifetime| !blocked.contains(&(local, lifetime));
+                    let later = LaterSnap::new(deps, sig.inputs()[idx], def_id, &held, false)?;
                     later_args.push((later.snap(*pre), *decl));
                 }
                 stub_posts.push(with_unknowns(vcx, &later_args, |later_args| {
@@ -547,9 +543,10 @@ pub(crate) enum LaterSnap<'vir> {
         at_lhs: bool,
     },
     /// A struct whose referents are held then, built from its fields in the
-    /// later state. Its mutable references are fields of their own (see
-    /// `RustTyData::has_deep_snapshot`), so each field is either
-    /// `Rebuilt` or `Unchanged`.
+    /// later state. Its deep snapshot holds the deep snapshot only of its
+    /// fields that are mutable references (see
+    /// `RustTyData::has_deep_snapshot`), and the shallow snapshot of the
+    /// others, so each field is either `Rebuilt` or `Unchanged`.
     Struct {
         ty: TyUsePure<'vir>,
         fields: Vec<LaterSnap<'vir>>,
@@ -575,13 +572,14 @@ pub(crate) enum LaterValue<'vir, Curr, Next> {
 }
 
 impl<'vir> LaterSnap<'vir> {
-    /// For a value of type `ty` (in the context of `def_id`), whose referents
-    /// are `held` in the later state.
+    /// For a value of type `ty` (in the context of `def_id`), where `held`
+    /// tells for each lifetime in `ty` whether the referents of that lifetime
+    /// are held in the later state.
     pub(crate) fn new<E: TaskEncoder>(
         deps: &mut TaskEncoderDependencies<'vir, E>,
         ty: ty::Ty<'vir>,
         def_id: DefId,
-        held: bool,
+        held: &impl Fn(GeneralizedLifetime<'vir>) -> bool,
         at_lhs: bool,
     ) -> Result<Self, EncodeFullError<'vir, E>> {
         let decomp = RustTyDecomposition::from_ty(ty, def_id);
@@ -596,29 +594,42 @@ impl<'vir> LaterSnap<'vir> {
                     .unwrap(),
             })
         };
-        if !held {
-            return unknown(deps);
-        }
+        let tcx = vir::with_vcx(|vcx| vcx.tcx());
+        let is_mut_ref =
+            |ty: ty::Ty<'vir>| matches!(ty.kind(), ty::TyKind::Ref(.., ty::Mutability::Mut));
         if let ty::TyKind::Adt(adt, args) = ty.kind() {
             if !adt.is_struct() {
                 return unknown(deps);
             }
-            let tcx = vir::with_vcx(|vcx| vcx.tcx());
-            let fields = adt
-                .non_enum_variant()
-                .fields
-                .iter()
-                .map(|field| {
-                    let field_ty = field.ty(tcx, args).skip_normalization();
-                    Self::new(deps, field_ty, def_id, held, at_lhs)
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            // Whether the struct's deep snapshot holds a field's deep snapshot
+            // depends on the field's declared type, not on the type arguments.
+            let identity = ty::GenericArgs::identity_for_item(tcx, adt.did());
+            let mut fields = Vec::new();
+            for field in &adt.non_enum_variant().fields {
+                if !is_mut_ref(field.ty(tcx, identity).skip_normalization()) {
+                    fields.push(Self::Unchanged);
+                    continue;
+                }
+                let field_ty = field.ty(tcx, args).skip_normalization();
+                match Self::new(deps, field_ty, def_id, held, at_lhs)? {
+                    Self::Unknown { .. } => return unknown(deps),
+                    field => fields.push(field),
+                }
+            }
             return Ok(Self::Struct {
                 ty: deps.require_dep::<TyUsePureEnc>(decomp)?,
                 fields,
             });
         }
-        if !matches!(ty.kind(), ty::TyKind::Ref(.., ty::Mutability::Mut)) {
+        // The deep snapshot of the referent reads the referents of the regions
+        // in the reference's type. The snapshot of a type parameter is
+        // shallow, so the lifetimes in one (`RegionsIn`) are not read.
+        let lifetimes: IndexVec<_, GeneralizedLifetime<'vir>> = tcx.extract_regions(ty);
+        let read_held = lifetimes
+            .into_iter()
+            .filter(|lifetime| matches!(lifetime, GeneralizedLifetime::Region(_)))
+            .all(held);
+        if !is_mut_ref(ty) || !read_held {
             return unknown(deps);
         }
         Ok(Self::Rebuilt {
@@ -715,7 +726,7 @@ pub(crate) fn with_unknowns<'vir, Curr: 'vir, Next: 'vir>(
 }
 
 /// The pledge of a call through the trait function `def_id`, for its wand
-/// that gives back the arguments `given_back`: `pledge_func(result, args,
+/// `wand` (of `wands`): `pledge_func(result, args,
 /// args_later)`, with the result just before its borrow expires and the
 /// arguments after that (see `LaterSnap`). The impls' axioms define
 /// `fn_pledge` (see `TraitImplItemEnc`).
@@ -732,7 +743,8 @@ fn stub_pledge<'vir, E: TaskEncoder>(
         (vir::Snap, vir::ManySnap, vir::ManyTyVal, vir::ManyCSnap),
         vir::Bool,
     >,
-    given_back: &FxHashSet<mir::Local>,
+    wands: &WandEncOutput<'vir>,
+    wand: &WandData<'vir>,
 ) -> Result<EncodedPledge<'vir>, EncodeFullError<'vir, E>> {
     let params = GParams::from(def_id);
     let generics = deps.require_dep::<GArgsTyEnc>(GArgs::new(params, params.rust_params()))?;
@@ -740,11 +752,8 @@ fn stub_pledge<'vir, E: TaskEncoder>(
         def_id,
         all_locals: false,
     })?;
-    let sig = vcx
-        .tcx()
-        .fn_sig(def_id)
-        .instantiate_identity()
-        .skip_binder();
+    let sig = wands.fn_sig(vcx, None);
+    let given_back = wands.input_lifetimes(vcx, wand.given_back());
     let read = |local: mir::Local, ty: vir::TypeSnap<'vir>| {
         vcx.mk_lazy_expr(
             "stub_pledge_arg",
@@ -762,7 +771,7 @@ fn stub_pledge<'vir, E: TaskEncoder>(
         local_defs.snap_ty_return(),
     );
     let mut values = vec![(
-        LaterSnap::new(deps, sig.output(), def_id, true, true)?.snap(result),
+        LaterSnap::new(deps, sig.output(), def_id, &|_| true, true)?.snap(result),
         local_defs.local_decl_ret(),
     )];
     for (idx, (pre, decl)) in pre
@@ -770,8 +779,9 @@ fn stub_pledge<'vir, E: TaskEncoder>(
         .zip(local_defs.local_decl_args_later())
         .enumerate()
     {
-        let held = given_back.contains(&mir::Local::from_usize(idx + 1));
-        let later = LaterSnap::new(deps, sig.inputs()[idx], def_id, held, false)?;
+        let local = mir::Local::from_usize(idx + 1);
+        let held = |lifetime| given_back.contains(&(local, lifetime));
+        let later = LaterSnap::new(deps, sig.inputs()[idx], def_id, &held, false)?;
         values.push((later.snap(*pre), decl));
     }
     let expr = with_unknowns(vcx, &values, |values| {

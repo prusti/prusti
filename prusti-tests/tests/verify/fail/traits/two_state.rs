@@ -72,3 +72,27 @@ pub fn struct_pledge() {
     }
     prusti_assert!(a == 4); //~ ERROR: the asserted expression might not hold
 }
+
+// The rebuilt struct with a field of generic type gives the value after the
+// call, not an arbitrary one.
+pub struct G<'a, T> {
+    pub r: &'a mut i32,
+    pub t: T,
+}
+
+pub enum E<'b> {
+    A(&'b mut i32),
+    B,
+}
+
+trait SetG {
+    #[ensures(*s.r == 5)]
+    fn set_g<'a, 'b>(&self, s: G<'a, E<'b>>);
+}
+
+fn generic_field<X: SetG>(t: &X) {
+    let mut a = 1;
+    let mut b = 2;
+    t.set_g(G { r: &mut a, t: E::A(&mut b) });
+    prusti_assert!(a == 1); //~ ERROR: the asserted expression might not hold
+}

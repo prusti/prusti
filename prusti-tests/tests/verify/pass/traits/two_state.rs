@@ -80,3 +80,46 @@ pub fn struct_pledge() {
     }
     assert!(a == 5);
 }
+
+// A field of generic type holds only the shallow snapshot of its value, even
+// if the type argument (here an enum) holds mutable references, so the
+// struct is still rebuilt from its other fields after the call.
+pub struct G<'a, T> {
+    pub r: &'a mut i32,
+    pub t: T,
+}
+
+pub enum E<'b> {
+    A(&'b mut i32),
+    B,
+}
+
+trait SetG {
+    #[ensures(*s.r == 5)]
+    fn set_g<'a, 'b>(&self, s: G<'a, E<'b>>);
+}
+
+fn generic_field<X: SetG>(t: &X) {
+    let mut a = 1;
+    let mut b = 2;
+    t.set_g(G { r: &mut a, t: E::A(&mut b) });
+    assert!(a == 5);
+}
+
+// The wand of `get` gives back only the lifetime `'a` of `p`, so the pledge
+// of a call through the trait does not read the referent of `p.y`.
+pub struct P<'a, 'b> {
+    pub x: &'a mut i32,
+    pub y: &'b mut i32,
+}
+
+trait Part {
+    fn get<'a, 'b>(&self, p: P<'a, 'b>) -> &'a mut i32;
+}
+
+fn partly_given_back<X: Part>(t: &X) {
+    let mut a = 1;
+    let mut b = 2;
+    let r = t.get(P { x: &mut a, y: &mut b });
+    *r = 5;
+}
