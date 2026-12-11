@@ -9,7 +9,8 @@ pub(super) struct Version<'vir> {
     /// Distinguishes the versions of a local. Version 0 of an input is the
     /// value supplied at instantiation (see `ExprInput::inputs`).
     pub(super) index: usize,
-    /// Where the version is created, which only serves its name.
+    /// Where the version is created, which serves its name and the span of
+    /// an error about its value.
     pub(super) location: mir::Location,
     /// The variable bound to the version, or `None` if the local is declared
     /// (by `StorageLive`) but not yet assigned.
@@ -248,36 +249,50 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         })
     }
 
-    /// The pair of the values of `mod_locals` at the end of `branch`.
+    /// The pair of the values of `mod_locals` at the end of `branch`, each
+    /// as the snapshot of its type in `mod_tys` (see `Enc::merge`).
     pub(super) fn branch_pair(
         &mut self,
         tuple_ref: &PairUse<'vir>,
         mod_locals: &[mir::Local],
+        mod_tys: &[vir::TypeSnap<'vir>],
         branch: Option<Fragment<'vir>>,
     ) -> EncodeResult<'vir, ExprRetAny<'vir, vir::Pair>, MirPureEnc> {
         let Some(branch) = branch else {
-            // A branch that cannot complete (it ends in `unreachable` or a
-            // diverging call, or is the failing side of an `Assert`) merges
-            // the unreachable snapshots of the locals' types, whose
-            // precondition `false` requires the branch to be unreachable;
-            // with no locals to merge, nothing is checked.
-            let unreachable = mod_locals
-                .iter()
-                .map(|local| {
-                    let ty = self.ty_use(self.body.local_decls[*local].ty)?;
-                    Ok(ty.unreachable_to_snap())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(tuple_ref.mk_cons(&unreachable));
+            // Silicon can reuse a function's postcondition across expressions
+            // containing the same application. Give each branch its own
+            // function and return the whole pair in one application.
+            thread_local! {
+                static NEXT_UNREACHABLE_PAIR: std::cell::Cell<usize> =
+                    const { std::cell::Cell::new(0) };
+            }
+            let index = NEXT_UNREACHABLE_PAIR.with(|next| next.replace(next.get() + 1));
+            let name = vir::vir_format_identifier!(self.vcx, "unreachable_pair_{index}");
+            let unreachable = vir::FunctionIdn::<(), vir::Pair>::new(name, (), tuple_ref.ty);
+            self.unreachable_functions.push(self.vcx.mk_function(
+                unreachable,
+                (),
+                &[],
+                self.vcx.alloc_array(&[self.vcx.mk_bool::<false>()]),
+                None,
+                None,
+            ));
+            return Ok(unreachable.call()());
         };
         let tuple_args = mod_locals
             .iter()
-            .map(|local| {
+            .zip(mod_tys)
+            .map(|(local, elem_ty)| {
                 let version = branch.versions[local];
                 self.uses.read(*local, version.index);
-                self.mk_local_ex(version)
+                let snap = self.mk_local_ex(version);
+                if snap.ty() == *elem_ty {
+                    return Ok(snap);
+                }
+                let ty = self.ty_use(self.body.local_decls[*local].ty)?;
+                Ok(ty.shallow_snap_of(snap))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(self.close_fragment(branch, tuple_ref.mk_cons(&tuple_args)))
     }
 
@@ -325,15 +340,29 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             .dedup()
             .filter(|local| completing().all(|branch| branch.versions[local].decl.is_some()))
             .collect::<Vec<_>>();
+        // A local that some branch leaves with only its shallow snapshot
+        // (e.g. one read out of a tuple) is merged as the shallow snapshot,
+        // to which the other branches' deep snapshots are converted: after
+        // the join, the values behind its mutable references are unknown,
+        // and a use that needs them is reported where it occurs.
         let mod_tys = mod_locals
             .iter()
-            .map(|l| Ok(self.get_ty_for_local(*l)?.as_dyn()))
-            .collect::<Result<_, _>>()?;
-        let tuple_ref = self.deps.require_dep::<PairUseEnc>(mod_tys)?;
+            .map(|local| {
+                let ty = self.get_ty_for_local(*local)?;
+                if completing().all(|branch| branch.versions[local].decl.unwrap().ty == ty) {
+                    return Ok(ty);
+                }
+                let local_ty = self.ty_use(self.body.local_decls[*local].ty)?;
+                Ok(local_ty.shallow_snapshot)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let tuple_ref = self
+            .deps
+            .require_dep::<PairUseEnc>(mod_tys.iter().map(|ty| ty.as_dyn()).collect())?;
 
-        let mut phi_expr = self.branch_pair(&tuple_ref, &mod_locals, otherwise)?;
+        let mut phi_expr = self.branch_pair(&tuple_ref, &mod_locals, &mod_tys, otherwise)?;
         for (cond, branch) in branches {
-            let branch = self.branch_pair(&tuple_ref, &mod_locals, branch)?;
+            let branch = self.branch_pair(&tuple_ref, &mod_locals, &mod_tys, branch)?;
             phi_expr = self.vcx.mk_ternary_expr(cond, branch, phi_expr);
         }
 

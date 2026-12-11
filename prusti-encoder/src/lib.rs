@@ -16,7 +16,7 @@ use prusti_utils::config;
 use task_encoder::TaskEncoder;
 
 use crate::encoders::{
-    ConstEnc, Impure, Pure,
+    ConstEnc, Impure, MirPureEnc, Pure,
     addr::RefDataEnc,
     custom::{PairUseEnc, ReadPermEnc},
     ty::{
@@ -130,6 +130,7 @@ pub fn test_entrypoint<'tcx>(
 
     program.header("custom");
     PairUseEnc::emit_outputs(&mut program);
+    MirPureEnc::emit_outputs(&mut program);
     ReadPermEnc::emit_outputs(&mut program);
     RefDataEnc::emit_outputs(&mut program);
 

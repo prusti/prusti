@@ -147,7 +147,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     pub(super) fn encode_closure_body(
         &mut self,
         name: &str,
-        kind: PureKind,
+        kind: PureKind<'vir>,
         cl_def_id: DefId,
         cl_args: ty::GenericArgsRef<'vir>,
         qvars: &'vir [vir::LocalDeclSnap<'vir>],

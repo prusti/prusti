@@ -1,4 +1,3 @@
-//@ known-failure
 //@ aux-build: trait_impl_aux.rs
 use trait_impl_aux::{Incrementable, Number};
 use prusti_contracts::*;

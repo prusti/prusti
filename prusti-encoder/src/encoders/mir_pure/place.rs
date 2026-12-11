@@ -38,38 +38,39 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                         let snap = encoded_place.snap.downcast_ty();
                         let metadata = e_ty.metadata_access(snap);
                         let ref_expr = e_ty.deref_access(snap);
-                        if !self.impure_context {
-                            // The value field of a mutable reference's snapshot
-                            // is never constrained to the referent (see
-                            // `p_Ref_mutable_arbitrary_value`).
+                        let val_expr = if self.impure_context {
+                            // In the specification of an impure function, the
+                            // value is the referent's *current* one (e.g. in a
+                            // postcondition, `*x` is the final value even
+                            // though `x` is bound to the old snapshot), so it
+                            // is read from the heap.
+                            let ty_task = RustTyDecomposition::from_ty(place_ty.ty, self.context);
+                            crate::encoders::ty::use_impure::MutRefReferentRead::new(
+                                self.deps, ty_task,
+                            )?
+                            .read(ref_expr)
+                        } else if e_ty.is_shallow(snap) {
+                            // E.g. a mutable reference read out of a type
+                            // parameter's snapshot (such as a tuple's field),
+                            // which is shallow.
+                            // TODO: Enable deep snapshots of generic types
                             return Err(EncodeFullError::unsupported(
                                 format!(
-                                    "dereference of the mutable reference `{}` in pure code",
+                                    "dereference of the mutable reference `{}` in pure code, \
+                                     whose snapshot does not hold the value behind it (e.g. as \
+                                     it is stored in a tuple, a field of generic type or \
+                                     another reference, or as it is an argument of a trait \
+                                     method's implementation whose type is a type parameter \
+                                     in the trait, e.g. `Self`)",
                                     place_ty.ty
                                 ),
                                 vec![self.current_span()],
                             ));
-                        }
-                        let val_expr = {
-                            // The snapshot is shallow and doesn't contain the
-                            // value behind the mutable reference, so we need to
-                            // take an extra snapshot here.
-                            // TODO: avoid all of this by using shallow and deep snapshots
-                            let ty_task = RustTyDecomposition::from_ty(place_ty.ty, self.context);
-                            let inner = ty_task.ty.expect_mutref();
-                            let normalized = inner
-                                .referent
-                                .decompose_compare_normalize(ty_task.ty.params, ty_task.args);
-                            let caster = self
-                                .deps
-                                .require_dep::<crate::GArgsCastEnc<crate::Pure>>(normalized)?;
-                            let inner_ty_task = inner
-                                .referent
-                                .decompose_context(ty_task.ty.params, ty_task.args);
-                            let inner_ty = self
-                                .deps
-                                .require_dep::<crate::encoders::TyUseImpureEnc>(inner_ty_task)?;
-                            caster.cast_to_caller_ctx(inner_ty.ref_to_snap(ref_expr))
+                        } else {
+                            // Elsewhere the value behind the mutable reference
+                            // is part of its deep snapshot. (Reading the heap
+                            // would not work in axioms.)
+                            e_ty.value_access(snap)
                         };
                         EncodedPlace::new(val_expr, Some(ref_expr)).with_metadata(metadata)
                     }
@@ -190,9 +191,16 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             // in a mode starts at the expression the body's inputs supply for
             // the local rather than at the variable the body binds to it.
             self.uses.read(local, 0);
-            self.input(local)?
+            if modes.contains(Modes::OLD) {
+                self.old_input(local)?
+            } else {
+                self.input(local)?
+            }
         };
         let local_ty = mir::PlaceTy::from_ty(self.body.local_decls[local].ty);
+        if self.stale_input(local, modes) {
+            self.check_stale_read(local, local_ty, place.projection)?;
+        }
         self.encode_projection(
             curr_ver,
             local_ty,
@@ -200,6 +208,70 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             place.projection,
             modes,
         )
+    }
+
+    /// Whether the body's inputs supply `local`, read in `modes`, as its
+    /// snapshot in another state than the one a specification encoded for a
+    /// method's contract holds in (see `SpecState`): an argument outside of
+    /// `old` in a postcondition or pledge, and the result in a pledge. The
+    /// spec item of a postcondition or a pledge takes the result as its last
+    /// argument.
+    fn stale_input(&self, local: mir::Local, modes: Modes) -> bool {
+        if self.body.local_kind(local) != mir::LocalKind::Arg {
+            return false;
+        }
+        let is_result = local.as_usize() == self.body.arg_count;
+        match self.spec_state {
+            None | Some(SpecState::Pre) => false,
+            Some(SpecState::Post) => !is_result && !modes.contains(Modes::OLD),
+            Some(SpecState::Expiry) => is_result || !modes.contains(Modes::OLD),
+        }
+    }
+
+    /// Rejects a read of `projection` from the stale input `local` of type
+    /// `local_ty` (see `stale_input`) that holds a mutable reference: the
+    /// values behind it in the snapshot are those of the input's state, which
+    /// differ from those the specification is about, and from those that a
+    /// call through a trait binds the input to (see `trait_fn::LaterSnap`).
+    /// A read through the dereference of a mutable reference is fine: it
+    /// reads the value behind it from the current heap.
+    fn check_stale_read(
+        &self,
+        local: mir::Local,
+        local_ty: mir::PlaceTy<'vir>,
+        projection: &[mir::PlaceElem<'vir>],
+    ) -> EncodeResult<'vir, (), MirPureEnc> {
+        let mut place_ty = local_ty;
+        for &elem in projection {
+            if matches!(elem, mir::ProjectionElem::Deref)
+                && matches!(place_ty.ty.kind(), TyKind::Ref(.., ty::Mutability::Mut))
+            {
+                return Ok(());
+            }
+            place_ty = place_ty.projection_ty(self.vcx.tcx(), elem);
+        }
+        if !RustTyDecomposition::from_ty(place_ty.ty, self.context)
+            .ty
+            .has_deep_snapshot
+        {
+            return Ok(());
+        }
+        let read = match self.spec_state {
+            Some(SpecState::Expiry) if local.as_usize() == self.body.arg_count => {
+                "the result in a pledge"
+            }
+            Some(SpecState::Expiry) => "an argument in a pledge outside of `old`",
+            _ => "an argument in a postcondition outside of `old`",
+        };
+        Err(EncodeFullError::unsupported(
+            format!(
+                "use of a value of type `{}`, which holds a mutable reference, read from {read}; \
+                 to read the value behind the reference, dereference it (e.g. `*x`), \
+                 or read an argument's value before the call inside `old`",
+                place_ty.ty
+            ),
+            vec![self.current_span()],
+        ))
     }
 
     /// Applies `projection` to `base`, an encoded place of type `base_ty`,
@@ -251,6 +323,30 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         // A downcast is always followed by a field of the variant, so no
         // place that is read ends in one.
         assert!(place_ty.variant_index.is_none());
+
+        // In pure code, the snapshot read in `old` holds the values behind its
+        // mutable references before the call, but outside of `old` a
+        // dereference has to read them after the call, as the heap read of an
+        // impure context does (e.g. `*old(x)` is the value at the old address
+        // after the call).
+        if !self.impure_context
+            && modes.contains(Modes::OLD)
+            && RustTyDecomposition::from_ty(place_ty.ty, self.context)
+                .ty
+                .has_deep_snapshot
+        {
+            return Err(EncodeFullError::unsupported(
+                format!(
+                    "`old` of a value of type `{}`, which holds a mutable reference, in a \
+                     specification of a trait method or of a pure function; to read the \
+                     value behind the reference, dereference it inside `old` (e.g. \
+                     `old(*x)`) for its value before the call, or outside of it (`*x`) for \
+                     its value after",
+                    place_ty.ty
+                ),
+                vec![self.current_span()],
+            ));
+        }
 
         if modes.contains(Modes::REL0) {
             encoded_place.snap = self.vcx.mk_rel_expr(encoded_place.snap, 0);

@@ -71,12 +71,12 @@ type Captures<'vir> = &'vir IndexSlice<abi::FieldIdx, FxHashMap<Modes, EncodedPl
 /// What an encoded body is instantiated with (see
 /// `MirPureEncOutput::reify_at`).
 #[derive(Clone, Copy)]
-struct ExprInput<'vir> {
+pub(crate) struct ExprInput<'vir> {
     /// The body being instantiated; the encoded body checks that it is its
     /// own.
     def_id: DefId,
     /// The values of the body's inputs.
-    inputs: Inputs<'vir>,
+    pub(crate) inputs: Inputs<'vir>,
     /// The state `old` refers to.
     old: vir::OldLabel<'vir>,
     /// For a spec closure, the values of its captures, which are expressions
@@ -157,6 +157,22 @@ pub struct MirPureEncOutput<'vir> {
 }
 
 impl<'vir> MirPureEncOutput<'vir> {
+    /// An expression over the inputs `inputs` that is not the encoding of a
+    /// body, standing for the body `def_id` (e.g. the abstract pledge of a
+    /// trait function, see `trait_fn::stub_pledge`).
+    pub(crate) fn from_expr(
+        def_id: DefId,
+        inputs: Vec<mir::Local>,
+        expr: vir::ExprGenSnap<'vir, ExprInput<'vir>, vir::ExprKind<'vir>>,
+    ) -> Self {
+        Self {
+            inputs,
+            def_id,
+            expr,
+            captures: IndexVec::new(),
+        }
+    }
+
     /// The encoded body for the given values of its inputs, with `old`
     /// referring to the pre-state of the method.
     pub fn reify(&self, inputs: Inputs<'vir>) -> vir::ExprSnap<'vir> {
@@ -211,8 +227,24 @@ impl Modes {
     }
 }
 
+/// The state that a specification encoded for a method's contract holds in.
+/// Its arguments are bound to their snapshots before the call and its result
+/// to its snapshot when the function returns (see `MirSpecEncMode::Impure`).
+/// A snapshot holds the values behind its mutable references in that state,
+/// not in the one the specification is about (see `Enc::stale_input`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PureKind {
+pub enum SpecState {
+    /// A precondition, before the call; also a postcondition of a pure
+    /// function, which does not change its arguments.
+    Pre,
+    /// A postcondition, after the call.
+    Post,
+    /// A pledge, when the borrow of the result expires.
+    Expiry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PureKind<'vir> {
     /// The closure passed to a quantifier or to `spec_block`, encoded as part
     /// of the expression that contains it, in the generic context of the item
     /// `context`.
@@ -235,9 +267,15 @@ pub enum PureKind {
     /// instantiated accordingly.
     Spec {
         context: DefId,
-        /// Whether the specification belongs to an impure function (see
-        /// `Enc::impure_context`).
-        impure: bool,
+        /// For a specification encoded for a method's contract (see
+        /// `Enc::impure_context` and `MirSpecEncMode::Impure`), the state it
+        /// holds in; `None` for one encoded in pure code (a pure function's
+        /// definition, or the axioms of a trait method).
+        impure: Option<SpecState>,
+        /// The inputs (arguments and result, as locals of the
+        /// specification) that it is given only the shallow snapshot of (see
+        /// `MirSpecEncMode::PureWithoutResult`).
+        shallow_inputs: &'vir [mir::Local],
     },
     Pure,
     Constant(mir::Promoted),
@@ -246,18 +284,24 @@ pub enum PureKind {
 
 /// What the kind of a body decides about its encoding, apart from the body
 /// itself (see `PureKind::body`) and the region of it that is encoded.
-struct BodySetup {
+struct BodySetup<'vir> {
     /// The item whose generic parameters the body's types are expressed in.
     context_def_id: DefId,
     impure_context: bool,
+    /// The state that the body holds in, if it is a specification encoded
+    /// for a method's contract (see `PureKind::Spec`).
+    spec_state: Option<SpecState>,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
+    /// The inputs that the body is given only the shallow snapshot of (see
+    /// `PureKind::Spec`).
+    shallow_inputs: &'vir [mir::Local],
 }
 
-impl PureKind {
+impl<'vir> PureKind<'vir> {
     /// The body of this kind that `def_id` holds, encoded with `gargs`.
-    fn body<'vir>(
+    fn body(
         self,
         vcx: &'vir vir::VirCtxt<'vir>,
         def_id: DefId,
@@ -287,7 +331,7 @@ impl PureKind {
         }
     }
 
-    fn setup(self, def_id: DefId, body: &mir::Body<'_>) -> BodySetup {
+    fn setup(self, def_id: DefId, body: &mir::Body<'_>) -> BodySetup<'vir> {
         BodySetup {
             context_def_id: match self {
                 PureKind::Closure { context }
@@ -297,8 +341,15 @@ impl PureKind {
             },
             impure_context: matches!(
                 self,
-                PureKind::Spec { impure: true, .. } | PureKind::SpecBlock(..)
+                PureKind::Spec {
+                    impure: Some(_),
+                    ..
+                } | PureKind::SpecBlock(..)
             ),
+            spec_state: match self {
+                PureKind::Spec { impure, .. } => impure,
+                _ => None,
+            },
             captures: matches!(self, PureKind::Closure { .. } | PureKind::Trigger { .. }).then(
                 || {
                     let closure_ty = body.local_decls[ty::CAPTURE_STRUCT_LOCAL].ty.peel_refs();
@@ -309,6 +360,10 @@ impl PureKind {
                 },
             ),
             trigger: matches!(self, PureKind::Trigger { .. }),
+            shallow_inputs: match self {
+                PureKind::Spec { shallow_inputs, .. } => shallow_inputs,
+                _ => &[],
+            },
         }
     }
 }
@@ -321,7 +376,7 @@ pub struct MirPureEncTask<'vir> {
     // TODO: depth of encoding should be in the lazy context rather than here;
     //   can we integrate the lazy context into the identifier system?
     pub encoding_depth: usize,
-    pub kind: PureKind,
+    pub kind: PureKind<'vir>,
     /// The item whose MIR holds the body: the pure function, specification
     /// or closure itself, the item a constant is promoted from, or the
     /// function a spec block is in.
@@ -340,6 +395,8 @@ impl TaskEncoder for MirPureEnc {
     type TaskKey<'vir> = MirPureEncTask<'vir>;
 
     type OutputFullDependency<'vir> = MirPureEncOutput<'vir>;
+
+    type OutputFullLocal<'vir> = Vec<vir::Function<'vir>>;
 
     type EncodingError = MirPureEncError;
 
@@ -361,7 +418,7 @@ impl TaskEncoder for MirPureEnc {
         } = *task_key;
 
         tracing::debug!("encoding {def_id:?}");
-        let (inputs, expr, captures) = vir::with_vcx(move |vcx| {
+        let (inputs, expr, captures, unreachable_functions) = vir::with_vcx(move |vcx| {
             let body = kind.body(vcx, def_id, gargs);
 
             // Encode under the body's span: expression nodes pick up the
@@ -422,7 +479,7 @@ impl TaskEncoder for MirPureEnc {
                 )
             });
             add_debug_note!(expr.debug_info, "Inner expr: {}", expr_inner.debug_info);
-            Ok((inputs, expr, captures))
+            Ok((inputs, expr, captures, enc.unreachable_functions))
         })?;
         tracing::debug!("finished {def_id:?}");
 
@@ -432,7 +489,13 @@ impl TaskEncoder for MirPureEnc {
             expr,
             captures,
         };
-        Ok(((), output))
+        Ok((unreachable_functions, output))
+    }
+
+    fn emit_outputs<'vir>(program: &mut task_encoder::Program<'vir>) {
+        for function in Self::all_outputs_local(program).into_iter().flatten() {
+            program.add_function(function);
+        }
     }
 }
 
@@ -453,6 +516,7 @@ struct Enc<'vir: 'enc, 'enc> {
     uses: Uses,
     /// The index of the next merge, which makes its variable's name unique.
     phi_ctr: usize,
+    unreachable_functions: Vec<vir::Function<'vir>>,
     /// The modes the walk is in: the mode markers it passes enter and leave
     /// them. A mode's markers enclose a whole expression, so every branch of
     /// a conditional ends in the modes it starts in.
@@ -461,11 +525,17 @@ struct Enc<'vir: 'enc, 'enc> {
     /// block in one, whose heap holds the values behind `&mut` arguments: only
     /// there can a dereference of one read the value, through its predicate.
     impure_context: bool,
+    /// The state that the body holds in, if it is a specification encoded
+    /// for a method's contract (see `PureKind::Spec`).
+    spec_state: Option<SpecState>,
     /// For a spec closure, the modes its body reads each capture in (see
     /// [`MirPureEncOutput::captures`]); `None` for other bodies.
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
+    /// The inputs that the body is given only the shallow snapshot of (see
+    /// `PureKind::Spec`).
+    shallow_inputs: &'vir [mir::Local],
 }
 
 struct EncodedPlace<'vir> {
@@ -556,14 +626,16 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         def_id: DefId,
         gargs: GArgs<'vir>,
         body: &'enc mir::Body<'vir>,
-        setup: BodySetup,
+        setup: BodySetup<'vir>,
         deps: &'enc mut TaskEncoderDependencies<'vir, MirPureEnc>,
     ) -> Self {
         let BodySetup {
             context_def_id,
             impure_context,
+            spec_state,
             captures,
             trigger,
+            shallow_inputs,
         } = setup;
         let rev_doms = rev_doms::ReverseDominators::new(&body.basic_blocks);
         Self {
@@ -578,10 +650,13 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             version_ctr: IndexVec::from_elem_n(0, body.local_decls.len()),
             uses: Default::default(),
             phi_ctr: 0,
+            unreachable_functions: Vec::new(),
             modes: Modes::empty(),
             impure_context,
+            spec_state,
             captures,
             trigger,
+            shallow_inputs,
         }
     }
 
@@ -596,7 +671,12 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     ) -> EncodeResult<'vir, vir::TypeSnap<'vir>, MirPureEnc> {
         let ty = self.body.local_decls[local].ty;
         let ty_task = RustTyDecomposition::from_ty(ty, self.context);
-        Ok(self.deps.require_ref::<TyUsePureEnc>(ty_task)?.snapshot)
+        let ty = self.deps.require_ref::<TyUsePureEnc>(ty_task)?;
+        Ok(if self.shallow_inputs.contains(&local) {
+            ty.shallow_snapshot
+        } else {
+            ty.snapshot
+        })
     }
 
     /// The value that the body's inputs supply for `local` (see
@@ -606,6 +686,23 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             vir::vir_format!(self.vcx, "input {local:?}"),
             self.get_ty_for_local(local)?,
             Box::new(move |_vcx, lctx: ExprInput<'vir>| lctx.inputs[&local].kind),
+        ))
+    }
+
+    /// The value that the body's inputs supply for `local` inside `old`: a
+    /// specification over two states reads the argument's pre-state
+    /// snapshot (see `pre_state_key`), any other body the value of `input`.
+    fn old_input(&mut self, local: mir::Local) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
+        let pre_state_key = crate::encoders::pure::spec::pre_state_key(local);
+        Ok(self.vcx.mk_lazy_expr(
+            vir::vir_format!(self.vcx, "old input {local:?}"),
+            self.get_ty_for_local(local)?,
+            Box::new(move |_vcx, lctx: ExprInput<'vir>| {
+                lctx.inputs
+                    .get(&pre_state_key)
+                    .unwrap_or(&lctx.inputs[&local])
+                    .kind
+            }),
         ))
     }
 }
