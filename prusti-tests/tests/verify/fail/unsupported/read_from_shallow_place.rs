@@ -39,3 +39,41 @@ fn client<X: Tr>(t: &X, x: &mut i32) {
     // The specs of `Tr::get` are skipped, so its precondition is unknown.
     let _ = t.get((&mut *x, 0)); //~ ERROR: precondition might not hold
 }
+
+// A call through a trait gives an implementation for a type holding a mutable
+// reference only the shallow snapshot of `Self`, so its specification cannot
+// read the value behind the reference there.
+pub trait Set {
+    fn set(self, v: i32);
+}
+
+#[refine_trait_spec]
+impl Set for &mut i32 {
+    #[ensures(*self == v)] //~ ERROR: dereference of the mutable reference `&mut i32` in pure code, whose snapshot does not hold the value behind it
+    fn set(self, v: i32) {
+        *self = v
+    }
+}
+
+fn set_client(x: &mut i32) {
+    x.set(5);
+    prusti_assert!(*x == 7); //~ ERROR: the asserted expression might not hold
+}
+
+// Nor can the result of a pure implementation, which takes the deep snapshot,
+// be stated there.
+trait Key {
+    #[pure]
+    fn key(self) -> u32;
+}
+
+impl Key for S<'_> {
+    fn key(self) -> u32 { //~ ERROR: a call through the trait to this pure implementation of `Key::key`
+        3
+    }
+}
+
+fn key_client(x: &mut i32) {
+    let v = S { r: x }.key();
+    prusti_assert!(v == 3); //~ ERROR: the asserted expression might not hold
+}

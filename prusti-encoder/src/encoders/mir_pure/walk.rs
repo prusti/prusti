@@ -376,6 +376,8 @@ fn shallow_arg_message<'vir>(arg: &mir::Operand<'vir>, body: &mir::Body<'vir>) -
     let ty = vir::with_vcx(|vcx| arg.ty(body, vcx.tcx()));
     format!(
         "passing `{ty}` to a pure function from a place that does not hold the values behind its \
-         mutable references (e.g. a tuple, a field of generic type or another reference)"
+         mutable references (e.g. a tuple, a field of generic type, another reference, or an \
+         argument of a trait method's implementation whose type is a type parameter in the \
+         trait, e.g. `Self`)"
     )
 }

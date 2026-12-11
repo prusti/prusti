@@ -59,7 +59,9 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                                     "dereference of the mutable reference `{}` in pure code, \
                                      whose snapshot does not hold the value behind it (e.g. as \
                                      it is stored in a tuple, a field of generic type or \
-                                     another reference)",
+                                     another reference, or as it is an argument of a trait \
+                                     method's implementation whose type is a type parameter \
+                                     in the trait, e.g. `Self`)",
                                     place_ty.ty
                                 ),
                                 vec![self.current_span()],

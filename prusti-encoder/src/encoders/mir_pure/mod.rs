@@ -228,7 +228,7 @@ impl Modes {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PureKind {
+pub enum PureKind<'vir> {
     /// The closure passed to a quantifier or to `spec_block`, encoded as part
     /// of the expression that contains it, in the generic context of the item
     /// `context`.
@@ -254,6 +254,10 @@ pub enum PureKind {
         /// Whether the specification belongs to an impure function (see
         /// `Enc::impure_context`).
         impure: bool,
+        /// The inputs (arguments and result, as locals of the
+        /// specification) that it is given only the shallow snapshot of (see
+        /// `MirSpecEncMode::PureWithoutResult`).
+        shallow_inputs: &'vir [mir::Local],
     },
     Pure,
     Constant(mir::Promoted),
@@ -262,18 +266,21 @@ pub enum PureKind {
 
 /// What the kind of a body decides about its encoding, apart from the body
 /// itself (see `PureKind::body`) and the region of it that is encoded.
-struct BodySetup {
+struct BodySetup<'vir> {
     /// The item whose generic parameters the body's types are expressed in.
     context_def_id: DefId,
     impure_context: bool,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
+    /// The inputs that the body is given only the shallow snapshot of (see
+    /// `PureKind::Spec`).
+    shallow_inputs: &'vir [mir::Local],
 }
 
-impl PureKind {
+impl<'vir> PureKind<'vir> {
     /// The body of this kind that `def_id` holds, encoded with `gargs`.
-    fn body<'vir>(
+    fn body(
         self,
         vcx: &'vir vir::VirCtxt<'vir>,
         def_id: DefId,
@@ -303,7 +310,7 @@ impl PureKind {
         }
     }
 
-    fn setup(self, def_id: DefId, body: &mir::Body<'_>) -> BodySetup {
+    fn setup(self, def_id: DefId, body: &mir::Body<'_>) -> BodySetup<'vir> {
         BodySetup {
             context_def_id: match self {
                 PureKind::Closure { context }
@@ -325,6 +332,10 @@ impl PureKind {
                 },
             ),
             trigger: matches!(self, PureKind::Trigger { .. }),
+            shallow_inputs: match self {
+                PureKind::Spec { shallow_inputs, .. } => shallow_inputs,
+                _ => &[],
+            },
         }
     }
 }
@@ -337,7 +348,7 @@ pub struct MirPureEncTask<'vir> {
     // TODO: depth of encoding should be in the lazy context rather than here;
     //   can we integrate the lazy context into the identifier system?
     pub encoding_depth: usize,
-    pub kind: PureKind,
+    pub kind: PureKind<'vir>,
     /// The item whose MIR holds the body: the pure function, specification
     /// or closure itself, the item a constant is promoted from, or the
     /// function a spec block is in.
@@ -491,6 +502,9 @@ struct Enc<'vir: 'enc, 'enc> {
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
+    /// The inputs that the body is given only the shallow snapshot of (see
+    /// `PureKind::Spec`).
+    shallow_inputs: &'vir [mir::Local],
 }
 
 struct EncodedPlace<'vir> {
@@ -581,7 +595,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         def_id: DefId,
         gargs: GArgs<'vir>,
         body: &'enc mir::Body<'vir>,
-        setup: BodySetup,
+        setup: BodySetup<'vir>,
         deps: &'enc mut TaskEncoderDependencies<'vir, MirPureEnc>,
     ) -> Self {
         let BodySetup {
@@ -589,6 +603,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             impure_context,
             captures,
             trigger,
+            shallow_inputs,
         } = setup;
         let rev_doms = rev_doms::ReverseDominators::new(&body.basic_blocks);
         Self {
@@ -608,6 +623,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             impure_context,
             captures,
             trigger,
+            shallow_inputs,
         }
     }
 
@@ -622,7 +638,12 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     ) -> EncodeResult<'vir, vir::TypeSnap<'vir>, MirPureEnc> {
         let ty = self.body.local_decls[local].ty;
         let ty_task = RustTyDecomposition::from_ty(ty, self.context);
-        Ok(self.deps.require_ref::<TyUsePureEnc>(ty_task)?.snapshot)
+        let ty = self.deps.require_ref::<TyUsePureEnc>(ty_task)?;
+        Ok(if self.shallow_inputs.contains(&local) {
+            ty.shallow_snapshot
+        } else {
+            ty.snapshot
+        })
     }
 
     /// The value that the body's inputs supply for `local` (see

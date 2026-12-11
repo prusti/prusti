@@ -204,7 +204,10 @@ impl TaskEncoder for TraitImplEnc {
                         .indirect_output_posts(vcx, &local_defs, deps)
                         .collect::<Vec<_>>()
                 } else {
-                    stmts.extend(indirect_pres.into_iter().map(|pre| vcx.mk_exhale_stmt(pre)));
+                    // One exhale, since a nested predicate's argument reads
+                    // the snapshot of the predicate it is nested in, which
+                    // an exhale of that one alone would give up first.
+                    stmts.push(vcx.mk_exhale_stmt(vcx.mk_conj(&indirect_pres)));
                     wands.indirect_posts(vcx, &local_defs, deps).collect()
                 };
                 stmts.push(vcx.mk_inhale_stmt(local_defs[mir::RETURN_PLACE].impure_pred));
@@ -1017,28 +1020,42 @@ impl TaskEncoder for TraitImplItemEnc {
                             def_id: impl_item_def_id,
                             all_locals: false,
                         })?;
-                    let func_args = local_defs.local_decl_args().collect::<Vec<_>>();
-                    let func_args_later = local_defs.local_decl_args_later().collect::<Vec<_>>();
-                    let func_ret = local_defs.local_decl_ret();
-
                     let impl_item_is_pure = crate::encoders::is_function_pure(
                         impl_item_def_id,
                         GArgs::new(impl_item_context, impl_item_context.rust_params()),
                     );
 
+                    let signature = RustSignature::new(trait_item_def_id);
+
+                    let (casters, ret_caster) = signature.casters(impl_item_args, deps)?;
+                    // A call through the trait gives only the shallow snapshot
+                    // of an argument or result whose type has a deep snapshot
+                    // but is a type parameter of the trait (e.g. `Self`), so
+                    // the axioms are over that, and the impl's specification
+                    // cannot read the values behind its mutable references.
+                    let shallow_inputs = casters
+                        .iter()
+                        .chain([&ret_caster])
+                        .enumerate()
+                        .filter(|(_, caster)| caster.shallow_ty().is_some())
+                        .map(|(idx, _)| mir::Local::from_usize(idx + 1))
+                        .collect::<Vec<_>>();
+                    let shallow_inputs = vcx.alloc_slice(&shallow_inputs);
+                    let vars = local_defs.spec_vars(vcx, shallow_inputs);
+                    let func_args = vars.args;
+                    let func_args_later = vars.args_later;
+                    let func_ret = vars.ret;
+
                     let impl_item_spec = deps.require_dep_spanned::<MirSpecEnc>(
                         (
                             impl_item_def_id,
                             impl_item_def_id,
-                            MirSpecEncMode::PureWithoutResult,
+                            MirSpecEncMode::PureWithoutResult { shallow_inputs },
                         ),
                         impl_span,
                     )?;
                     let pres = vcx.mk_conj(&impl_item_spec.pre_exprs().collect::<Vec<_>>());
 
-                    let signature = RustSignature::new(trait_item_def_id);
-
-                    let (casters, ret_caster) = signature.casters(impl_item_args, deps)?;
                     let cast_args = |args: &[vir::LocalDeclSnap<'vir>]| {
                         args.iter()
                             .zip(&casters)
@@ -1074,7 +1091,20 @@ impl TaskEncoder for TraitImplItemEnc {
                         ));
                     }
                     let mut posts = impl_item_spec.post_exprs().collect::<Vec<_>>();
-                    if impl_item_is_pure {
+                    if impl_item_is_pure && !shallow_inputs.is_empty() {
+                        // The pure function takes the deep snapshots, so its
+                        // result cannot be stated over the shallow ones.
+                        vcx.emit_early_error(PrustiError::unsupported(
+                            format!(
+                                "a call through the trait to this pure implementation of `{}`, \
+                                 whose arguments or result hold mutable references but are of \
+                                 a type parameter's type in the trait (e.g. `Self`): the call \
+                                 does not supply the values behind them",
+                                tcx.def_path_str(trait_item_def_id)
+                            ),
+                            impl_span.into(),
+                        ));
+                    } else if impl_item_is_pure {
                         let pure_func = deps.require_dep::<FunctionCallEnc>(
                             CallTaskDescription::new(
                                 impl_item_def_id,

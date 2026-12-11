@@ -43,6 +43,15 @@ impl<'vir, P: PurityCasters> GArgCaster<'vir, P> {
 // utility functions to allow doing `ty_casters[gidx].cast_to_...`
 
 impl<'vir> GArgCaster<'vir, Pure> {
+    /// The type of the shallow snapshot that `cast_to_callee_ctx` keeps of a
+    /// value, if the cast drops the values behind its mutable references:
+    /// the callee's type is a type parameter, whose snapshot is shallow.
+    pub fn shallow_ty(&self) -> Option<vir::TypeSnap<'vir>> {
+        self.get()
+            .and_then(|c| c.cast.to_shallow)
+            .map(|(_, shallow_ty)| shallow_ty)
+    }
+
     pub fn cast_to_callee_ctx<Curr, Next>(
         &self,
         e: vir::ExprGenSnap<'vir, Curr, Next>,

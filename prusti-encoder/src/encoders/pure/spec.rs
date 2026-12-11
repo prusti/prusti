@@ -181,7 +181,7 @@ impl<'vir> MirSpecEncOutput<'vir> {
 /// State shared by every spec encoded within one `MirSpecEnc` task.
 #[derive(Clone, Copy)]
 struct SpecEncCtx<'vir> {
-    enc_mode: MirSpecEncMode,
+    enc_mode: MirSpecEncMode<'vir>,
     context_def_id: DefId,
     substs: ty::GenericArgsRef<'vir>,
 }
@@ -216,7 +216,7 @@ fn spec_args<'vir>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MirSpecEncMode {
+pub enum MirSpecEncMode<'vir> {
     /// Assumes the arguments and the result are available in local variables
     /// `_1p`, ... `_np`, and `_0p`, respectively, all of type `Ref``, i.e.,
     /// their snapshot is taken first.
@@ -233,7 +233,15 @@ pub enum MirSpecEncMode {
     /// values after the call, `_1s_later`, ... `_ns_later`. The pledges are
     /// left to be reified, also over two states (see
     /// `SpecArgs::two_state`).
-    PureWithoutResult,
+    ///
+    /// The inputs among `shallow_inputs` (as locals of the specification,
+    /// whose result follows the arguments) are only given as their shallow
+    /// snapshot, of which the specification cannot read the values behind
+    /// the mutable references: in the axioms of a trait method's
+    /// implementation, those whose type has a deep snapshot but is a type
+    /// parameter of the trait (e.g. `Self`), whose deep snapshot a call
+    /// through the trait does not supply (see `TraitImplItemEnc`).
+    PureWithoutResult { shallow_inputs: &'vir [mir::Local] },
 }
 
 impl TaskEncoder for MirSpecEnc {
@@ -243,7 +251,7 @@ impl TaskEncoder for MirSpecEnc {
     type TaskDescription<'tcx> = (
         DefId, // The function annotated with specs
         DefId, // Context, i.e., where the specs are emitted
-        MirSpecEncMode,
+        MirSpecEncMode<'tcx>,
     );
 
     type OutputFullDependency<'vir> = MirSpecEncOutput<'vir>;
@@ -320,13 +328,14 @@ impl TaskEncoder for MirSpecEnc {
                         .chain([((local_defs.arg_count + 1).into(), vcx.mk_result(result_ty))])
                         .collect()
                 }
-                MirSpecEncMode::PureWithoutResult => local_iter
-                    .map(|local| (local, vcx.mk_local_ex(local_defs[local].local_snap)))
-                    .chain([(
-                        (local_defs.arg_count + 1).into(),
-                        vcx.mk_local_ex(local_defs[mir::RETURN_PLACE].local_snap),
-                    )])
-                    .collect(),
+                MirSpecEncMode::PureWithoutResult { shallow_inputs } => {
+                    let vars = local_defs.spec_vars(vcx, shallow_inputs);
+                    local_iter
+                        .zip(vars.args)
+                        .chain([((local_defs.arg_count + 1).into(), vars.ret)])
+                        .map(|(local, var)| (local, vcx.mk_local_ex(var)))
+                        .collect()
+                }
             };
             let all_args = vcx.alloc(all_args);
             let pre_args = all_args; // it should be ok to provide more keys than required
@@ -360,14 +369,12 @@ impl TaskEncoder for MirSpecEnc {
                     vcx.alloc(post_args)
                 }
                 MirSpecEncMode::PureWithResult => all_args,
-                MirSpecEncMode::PureWithoutResult => {
+                MirSpecEncMode::PureWithoutResult { shallow_inputs } => {
+                    let vars = local_defs.spec_vars(vcx, shallow_inputs);
                     let snap = |decl| vcx.mk_local_ex(decl);
-                    let pre = local_defs.local_decl_args().map(snap).collect::<Vec<_>>();
-                    let later = local_defs
-                        .local_decl_args_later()
-                        .map(snap)
-                        .collect::<Vec<_>>();
-                    let result = snap(local_defs.local_decl_ret());
+                    let pre = vars.args.into_iter().map(snap).collect::<Vec<_>>();
+                    let later = vars.args_later.into_iter().map(snap).collect::<Vec<_>>();
+                    let result = snap(vars.ret);
                     SpecArgs::two_state(result, &pre, &later).0
                 }
             };
@@ -468,6 +475,10 @@ impl MirSpecEnc {
             kind: PureKind::Spec {
                 context: ctx.context_def_id,
                 impure: ctx.enc_mode == MirSpecEncMode::Impure,
+                shallow_inputs: match ctx.enc_mode {
+                    MirSpecEncMode::PureWithoutResult { shallow_inputs } => shallow_inputs,
+                    _ => &[],
+                },
             },
             def_id,
             gargs: GArgs::new(

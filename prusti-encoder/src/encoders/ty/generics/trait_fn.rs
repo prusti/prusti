@@ -269,7 +269,13 @@ impl TaskEncoder for TraitFnEnc {
             let func_ret = local_defs.local_decl_ret();
 
             let spec = deps.require_dep_spanned::<MirSpecEnc>(
-                (def_id, def_id, MirSpecEncMode::PureWithoutResult),
+                (
+                    def_id,
+                    def_id,
+                    MirSpecEncMode::PureWithoutResult {
+                        shallow_inputs: &[],
+                    },
+                ),
                 span,
             )?;
             let pres = vcx.mk_conj(&spec.pre_exprs().collect::<Vec<_>>());
