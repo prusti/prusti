@@ -64,4 +64,23 @@ impl Tr for I {
     }
 }
 
+// A trait spec that only the method contracts cannot encode is still in the
+// trait axioms, with its preconditions, so a stronger precondition of an impl
+// that has its own postconditions is still reported.
+trait Weaker {
+    #[ensures(get_s(s) == 0)] //~ERROR: read from an argument in a postcondition outside of `old`
+    fn f(&self, s: S, y: i32);
+}
+
+#[refine_trait_spec]
+impl Weaker for I {
+    #[requires(y > 0)] //~ERROR: the implementation's precondition may be stronger than the trait method's
+    #[ensures(true)]
+    fn f(&self, s: S, y: i32) {}
+}
+
+fn weaker_client<X: Weaker>(x: &X, r: &mut i32) {
+    x.f(S { r }, 0);
+}
+
 fn main() {}

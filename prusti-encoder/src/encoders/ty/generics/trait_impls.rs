@@ -119,10 +119,12 @@ impl TaskEncoder for TraitImplEnc {
                 // No borrow expires in the checks, so no wand is needed. If the
                 // wands cannot be encoded, the method's own encoding
                 // (`MethodEnc`) reports it, so the checks skip the item.
-                let Ok(wands) = deps.require_dep::<WandEnc>(WandEncTask {
+                let wands = match deps.require_dep::<WandEnc>(WandEncTask {
                     data: FunctionData::new(impl_item_def_id),
-                }) else {
-                    continue;
+                }) {
+                    Ok(wands) => wands,
+                    Err(err @ EncodeFullError::AlreadyEncoded) => return Err(err),
+                    Err(_) => continue,
                 };
                 let indirect_pres = wands
                     .indirect_pres(vcx, &local_defs, deps)
@@ -136,14 +138,27 @@ impl TaskEncoder for TraitImplEnc {
                 // behavioral-subtyping error's hint at them.
                 let trait_pre_spans: Vec<_> =
                     trait_item_spec.pres.iter().map(|(_, s)| *s).collect();
-                // If the trait method's preconditions were skipped, the impl's
-                // are not checked against them. The trait axioms then leave
-                // the trait's preconditions out too, so calls through the
-                // trait rely only on the impl's preconditions. This assumes
-                // that a trait precondition that cannot be encoded here (in
-                // impure mode) cannot be encoded for the trait axioms (in a
-                // pure mode) either, as the pure modes support less.
-                let impl_pres_to_check = if trait_item_spec.skipped {
+                // If the trait axioms leave the trait method's preconditions
+                // out because they were skipped (see `TraitFnEnc`), calls
+                // through the trait rely only on the impl's preconditions, so
+                // those are not checked. Otherwise they are, against the
+                // trait's preconditions as encoded here; if only these were
+                // skipped (e.g. as a postcondition reads what only the pure
+                // modes can), the check assumes none of them.
+                let trait_pres_skipped = trait_item_spec.skipped
+                    && deps
+                        .require_dep_spanned::<MirSpecEnc>(
+                            (
+                                trait_item_def_id,
+                                trait_item_def_id,
+                                MirSpecEncMode::PureWithoutResult {
+                                    shallow_inputs: &[],
+                                },
+                            ),
+                            impl_span,
+                        )?
+                        .skipped;
+                let impl_pres_to_check = if trait_pres_skipped {
                     &[][..]
                 } else {
                     &impl_item_spec.pres[..]
