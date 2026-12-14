@@ -374,7 +374,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                             self.vcx.mk_unfolding_expr(
                                 ty.ref_to_pred_app(place_expr, Some(self.vcx.mk_wildcard())),
                                 el.discr_ty()
-                                    .ref_to_deep_snap(el.discr(place_expr))
+                                    .ref_to_snap(el.discr(place_expr))
                                     .downcast_ty(),
                             )
                         }
@@ -1421,7 +1421,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         let result = self.encode_place(place)?;
         let snap = result.expr.snap.unwrap_or_else(|| match depth {
             SnapDepth::Deep => ty_out.ref_to_deep_snap(result.expr.address),
-            SnapDepth::Shallow => ty_out.ref_to_shallow_snap(result.expr.address),
+            SnapDepth::Shallow => ty_out.ref_to_snap(result.expr.address),
         });
         Ok((result, snap, ty, ty_out))
     }
@@ -1535,7 +1535,7 @@ impl<'vir, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
                         }
                     }
                     ty::TyKind::Ref(_, _, ty::Mutability::Mut) => {
-                        let ref_snap = e_ty.ref_to_shallow_snap(expr.address).downcast_ty();
+                        let ref_snap = e_ty.ref_to_snap(expr.address).downcast_ty();
                         let p_ty = self.ty_use_pure(place_ty.ty).expect_mutref();
                         PlaceExpr {
                             address: p_ty.deref_access(ref_snap),

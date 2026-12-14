@@ -1,14 +1,11 @@
 use crate::encoders::{
     EncodeResult, ImpureEncVisitor, MirLocalDefEncOutput, MirSpecEnc,
     mir_fn::{RustSignature, report_dep_error},
-    pure::spec::{EncodedPledge, MirSpecEncMode, PledgeExpr, SpecArgs},
+    pure::spec::{EncodedPledge, MirSpecEncMode, PledgeArgs, PledgeExpr},
     ty::{
         RustTyDecomposition,
         generics::{GArgs, GArgsTyEnc, GParams, GenericParamsEnc},
-        indirect::{
-            IndirectPredicatesEnc, IndirectPredicatesEncOutputRef, frame_order,
-            projection_for_generalized_idx,
-        },
+        indirect::{IndirectPredicatesEnc, projection_for_generalized_idx},
     },
 };
 use pcg::borrow_pcg::{
@@ -188,25 +185,6 @@ impl<'vir> WandEncOutput<'vir> {
         }
     }
 
-    /// The indirect predicates of the given node, or `None` if its lifetime
-    /// projection does not exist.
-    fn indirect_predicates_for_function_shape_node(
-        &self,
-        vcx: &'vir vir::VirCtxt<'vir>,
-        deps: &mut TaskEncoderDependencies<'vir, impl TaskEncoder>,
-        g: FunctionShapeNode<Generalized>,
-        call_ctx: WandCallContext<'vir>,
-    ) -> Option<IndirectPredicatesEncOutputRef<'vir>> {
-        let arg_ty = g.ty(self.fn_sig(vcx, call_ctx));
-        let decomp = RustTyDecomposition::from_ty(arg_ty, self.g_params(vcx, call_ctx));
-        let region_proj =
-            projection_for_generalized_idx(arg_ty, g.region_idx(), decomp, vcx.tcx())?;
-        Some(
-            deps.require_dep::<IndirectPredicatesEnc>(region_proj)
-                .unwrap(),
-        )
-    }
-
     /// The (unreified) predicates associated with the given node, or `None` if
     /// there are no resources associated with it.
     #[allow(clippy::type_complexity)]
@@ -217,8 +195,13 @@ impl<'vir> WandEncOutput<'vir> {
         g: FunctionShapeNode<Generalized>,
         call_ctx: WandCallContext<'vir>,
     ) -> Option<Vec<vir::ExprGenBool<'vir, vir::ExprSnap<'vir>, vir::ExprKind<'vir>>>> {
-        let predicates = self
-            .indirect_predicates_for_function_shape_node(vcx, deps, g, call_ctx)?
+        let arg_ty = g.ty(self.fn_sig(vcx, call_ctx));
+        let decomp = RustTyDecomposition::from_ty(arg_ty, self.g_params(vcx, call_ctx));
+        let region_proj =
+            projection_for_generalized_idx(arg_ty, g.region_idx(), decomp, vcx.tcx())?;
+        let predicates = deps
+            .require_dep::<IndirectPredicatesEnc>(region_proj)
+            .unwrap()
             .applications()
             .collect::<Vec<_>>();
         (!predicates.is_empty()).then_some(predicates)
@@ -248,46 +231,17 @@ impl<'vir> WandEncOutput<'vir> {
         )
     }
 
-    /// The predicates of `nodes`, each given the snapshot `snap` of its local,
-    /// in an order in which each is framed by the ones before it (see
-    /// `frame_order`): an inner referent may be located through an outer one
-    /// that belongs to another of the nodes.
-    fn encode_predicates_for_function_shape_nodes(
-        &self,
-        vcx: &'vir vir::VirCtxt<'vir>,
-        deps: &mut TaskEncoderDependencies<'vir, impl TaskEncoder>,
-        nodes: impl IntoIterator<Item = impl Into<FunctionShapeNode<Generalized>>>,
-        call_ctx: WandCallContext<'vir>,
-        mut snap: impl FnMut(mir::Local) -> vir::ExprSnap<'vir>,
-    ) -> Vec<vir::ExprBool<'vir>> {
-        use vir::Reify;
-        let mut predicates = Vec::new();
-        for g in nodes {
-            let g = g.into();
-            let Some(indirect) =
-                self.indirect_predicates_for_function_shape_node(vcx, deps, g, call_ctx)
-            else {
-                continue;
-            };
-            let local_snap = snap(g.mir_local());
-            for predicate in indirect.predicates {
-                let application = predicate.application.reify(vcx, local_snap);
-                predicates.push((predicate.depth, application));
-            }
-        }
-        frame_order(predicates)
-    }
-
     pub fn indirect_pres<'a, E: TaskEncoder>(
         &'a self,
         vcx: &'vir vir::VirCtxt<'vir>,
         local_defs: &'a MirLocalDefEncOutput<'vir>,
         deps: &'a mut TaskEncoderDependencies<'vir, E>,
     ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
-        self.encode_predicates_for_function_shape_nodes(vcx, deps, self.inputs(), None, |i| {
-            local_defs[i].impure_shallow_snap
+        self.inputs().filter_map(|g| {
+            self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
+                local_defs[i].impure_shallow_snap
+            })
         })
-        .into_iter()
     }
 
     pub fn indirect_posts<'a, E: TaskEncoder>(
@@ -301,42 +255,18 @@ impl<'vir> WandEncOutput<'vir> {
         // encoded as part of the postcondition of the function (in contrast,
         // the predicates for the blocked inputs will appear on the right-hand
         // side of a magic wand in the postcondition).
-        let blocked_inputs = self.blocked_inputs();
         let unblocked_input_posts = self
-            .encode_predicates_for_function_shape_nodes(
-                vcx,
-                deps,
-                self.inputs().filter(|i| !blocked_inputs.contains(i)),
-                None,
-                |i| vcx.mk_old_expr(local_defs[i].impure_shallow_snap),
-            )
+            .inputs()
+            .filter(|i| !self.blocked_inputs().contains(i))
+            .filter_map(|lp| {
+                self.encode_predicates_for_function_shape_node(vcx, deps, lp, None, |i| {
+                    vcx.mk_old_expr(local_defs[i].impure_shallow_snap)
+                })
+            })
+            .collect::<Vec<_>>()
             .into_iter();
 
         unblocked_input_posts.chain(self.indirect_output_posts(vcx, local_defs, deps))
-    }
-
-    /// That what the arguments point to, except what the result borrows, has
-    /// the value it had before the call, for the method of a function that
-    /// cannot change it (a pure function). These read the permissions that
-    /// `indirect_pres` and `indirect_posts` give.
-    pub fn unchanged_input_posts<'a, E: TaskEncoder>(
-        &'a self,
-        vcx: &'vir vir::VirCtxt<'vir>,
-        local_defs: &'a MirLocalDefEncOutput<'vir>,
-        deps: &'a mut TaskEncoderDependencies<'vir, E>,
-    ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
-        use vir::Reify;
-        self.inputs()
-            .filter(|i| !self.blocked_inputs().contains(i))
-            .flat_map(|lp| {
-                let snap = vcx.mk_old_expr(local_defs[lp.mir_local()].impure_shallow_snap);
-                self.indirect_predicates_for_function_shape_node(vcx, deps, lp.into(), None)
-                    .into_iter()
-                    .flat_map(|indirect| indirect.predicates)
-                    .map(move |predicate| predicate.unchanged.reify(vcx, (snap, None)))
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
     }
 
     /// The part of `indirect_posts` for what the result points to.
@@ -346,10 +276,11 @@ impl<'vir> WandEncOutput<'vir> {
         local_defs: &'a MirLocalDefEncOutput<'vir>,
         deps: &'a mut TaskEncoderDependencies<'vir, E>,
     ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
-        self.encode_predicates_for_function_shape_nodes(vcx, deps, self.outputs(), None, |i| {
-            local_defs[i].impure_shallow_snap
+        self.outputs().filter_map(|g| {
+            self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
+                local_defs[i].impure_shallow_snap
+            })
         })
-        .into_iter()
     }
 
     /// The wands of the function's contract, carrying `pledges`.
@@ -426,7 +357,7 @@ impl<'vir> WandEncOutput<'vir> {
     fn mk_wand<E: TaskEncoder>(
         &self,
         wand_data: &WandData<'vir>,
-        pledge_args: SpecArgs<'vir>,
+        pledge_args: PledgeArgs<'vir>,
         pledge_old_label: Option<&'vir str>,
         call_ctx: WandCallContext<'vir>,
         pledges: WandPledges<'vir>,
@@ -441,13 +372,24 @@ impl<'vir> WandEncOutput<'vir> {
             }
             None => pledge.expr(pledge_args),
         };
-        let rhs = self.encode_predicates_for_function_shape_nodes(
-            vcx,
-            deps,
-            wand_data.rhs.iter().copied(),
-            call_ctx,
-            |i| pledge_args[i],
-        );
+        let rhs = wand_data
+            .rhs
+            .iter()
+            .filter_map(|g| {
+                self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
+                    pledge_args[i]
+                })
+            })
+            .collect::<Vec<_>>();
+        let lhs_preds = wand_data
+            .lhs
+            .iter()
+            .filter_map(|g| {
+                self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
+                    pledge_args[i]
+                })
+            })
+            .collect::<Vec<_>>();
         let (pledges, pledge_args) = match &pledges {
             WandPledges::Own => (wand_data.pledges.as_slice(), pledge_args),
             WandPledges::Replaced(pledge) => {
@@ -475,14 +417,7 @@ impl<'vir> WandEncOutput<'vir> {
             return None;
         }
         let rhs = vcx.mk_conj(&rhs);
-        let lhs = self.encode_predicates_for_function_shape_nodes(
-            vcx,
-            deps,
-            wand_data.lhs.iter().copied(),
-            call_ctx,
-            |i| pledge_args[i],
-        );
-        let lhs = lhs
+        let lhs = lhs_preds
             .into_iter()
             .chain(pledges.iter().filter_map(|pledge| {
                 let obligation = pledge.expiry_obligation.as_ref()?;
@@ -497,10 +432,10 @@ impl<'vir> WandEncOutput<'vir> {
     /// generic context.
     fn cast_to_callee_ctx<E: TaskEncoder>(
         &self,
-        pledge_args: SpecArgs<'vir>,
+        pledge_args: PledgeArgs<'vir>,
         call_args: GArgs<'vir>,
         deps: &mut TaskEncoderDependencies<'vir, E>,
-    ) -> SpecArgs<'vir> {
+    ) -> PledgeArgs<'vir> {
         // As in `generics_subst`, a wand has no way to report an encoding
         // error.
         let (inputs, output) = RustSignature::new(self.function_data.def_id())

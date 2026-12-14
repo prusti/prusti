@@ -78,62 +78,10 @@ impl<'vir> MirLocalDefEncOutput<'vir> {
 
     /// The variables of the arguments' snapshots in a later state (after the
     /// call, or once a borrow of the result expires), for specifications
-    /// over two states (see `SpecArgs::two_state`).
+    /// over two states (see `PledgeArgs::two_state`).
     pub fn local_decl_args_later(&self) -> impl Iterator<Item = vir::LocalDeclSnap<'vir>> + '_ {
         self.args().map(|arg| arg.local_snap_later)
     }
-
-    /// The variables a specification over two states is reified with (see
-    /// `SpecArgs::two_state`), where the inputs among `shallow_inputs` (as
-    /// locals of the specification, whose result follows the arguments) are
-    /// of their shallow snapshot.
-    pub fn spec_vars(
-        &self,
-        vcx: &'vir vir::VirCtxt<'vir>,
-        shallow_inputs: &[mir::Local],
-    ) -> SpecVars<'vir> {
-        let var = |spec_local: mir::Local, decl: vir::LocalDeclSnap<'vir>, shallow_ty| {
-            if shallow_inputs.contains(&spec_local) {
-                vcx.mk_local_decl(decl.name, shallow_ty)
-            } else {
-                decl
-            }
-        };
-        let args = |later: bool| {
-            self.arg_locals()
-                .map(|local| {
-                    let def = self[local];
-                    let decl = if later {
-                        def.local_snap_later
-                    } else {
-                        def.local_snap
-                    };
-                    var(local, decl, def.shallow_snap_ty)
-                })
-                .collect()
-        };
-        let ret = self.ret();
-        SpecVars {
-            args: args(false),
-            args_later: args(true),
-            ret: var(
-                mir::Local::from_usize(self.arg_count + 1),
-                ret.local_snap,
-                ret.shallow_snap_ty,
-            ),
-        }
-    }
-}
-
-/// The variables a specification over two states is reified with (see
-/// `MirLocalDefEncOutput::spec_vars`).
-pub struct SpecVars<'vir> {
-    /// The arguments' snapshots before the call.
-    pub args: Vec<vir::LocalDeclSnap<'vir>>,
-    /// The arguments' snapshots in the later state.
-    pub args_later: Vec<vir::LocalDeclSnap<'vir>>,
-    /// The result's snapshot.
-    pub ret: vir::LocalDeclSnap<'vir>,
 }
 
 pub type MirLocalDefEncError = ();
@@ -152,9 +100,6 @@ pub struct LocalDef<'vir> {
     /// these referents.
     pub impure_shallow_snap: vir::ExprSnap<'vir>,
     pub impure_pred: vir::ExprBool<'vir>,
-    /// The type of the local's shallow snapshot (that of `local_snap` if the
-    /// type has no deep snapshot).
-    pub shallow_snap_ty: vir::TypeSnap<'vir>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -257,7 +202,7 @@ impl TaskEncoder for MirLocalDefEnc {
             let local_snap_later = vcx.mk_local_decl(snap_later_local, ty.snapshot());
             let local_ex = vcx.mk_local_ex(local);
             let impure_snap = ty.ref_to_deep_snap(local_ex);
-            let impure_shallow_snap = ty.ref_to_shallow_snap(local_ex);
+            let impure_shallow_snap = ty.ref_to_snap(local_ex);
             let impure_pred = ty.ref_to_pred(vcx, local_ex, None);
             LocalDef {
                 local,
@@ -267,7 +212,6 @@ impl TaskEncoder for MirLocalDefEnc {
                 impure_snap,
                 impure_shallow_snap,
                 impure_pred,
-                shallow_snap_ty: ty.shallow_snapshot(),
             }
         }
 

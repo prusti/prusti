@@ -270,13 +270,7 @@ impl TaskEncoder for TraitFnEnc {
             let func_ret = local_defs.local_decl_ret();
 
             let spec = deps.require_dep_spanned::<MirSpecEnc>(
-                (
-                    def_id,
-                    def_id,
-                    MirSpecEncMode::PureWithoutResult {
-                        shallow_inputs: &[],
-                    },
-                ),
+                (def_id, def_id, MirSpecEncMode::PureWithoutResult),
                 span,
             )?;
             let pres = vcx.mk_conj(&spec.pre_exprs().collect::<Vec<_>>());
@@ -474,9 +468,6 @@ impl TaskEncoder for TraitFnEnc {
                 }));
 
                 if is_pure {
-                    // Pure code cannot change what the arguments point to (cf.
-                    // `MethodEnc`).
-                    stub_posts.extend(wands.unchanged_input_posts(vcx, &local_defs, deps));
                     // The result of a pure trait method is the pure stub's
                     // application (cf. the same tie in `MethodEnc`).
                     let pure_func = deps.require_dep::<FunctionCallEnc>(
@@ -530,8 +521,8 @@ impl TaskEncoder for TraitFnEnc {
 /// over two states in the trait's axioms.
 #[derive(Clone)]
 pub(crate) enum LaterSnap<'vir> {
-    /// The type holds no value behind a mutable reference (it constructs no
-    /// deep snapshot), so the snapshot does not change.
+    /// The type is not a mutable reference (it has no deep snapshot), so the
+    /// snapshot does not change.
     Unchanged,
     /// A mutable reference whose referent is held then: its address and
     /// pointer metadata, with the referent's value then (with `at_lhs`, in
@@ -542,19 +533,10 @@ pub(crate) enum LaterSnap<'vir> {
         referent: MutRefReferentRead<'vir>,
         at_lhs: bool,
     },
-    /// A struct whose referents are held then, built from its fields in the
-    /// later state. Its deep snapshot holds the deep snapshot only of its
-    /// fields that are mutable references (see
-    /// `RustTyData::has_deep_snapshot`), and the shallow snapshot of the
-    /// others, so each field is either `Rebuilt` or `Unchanged`.
-    Struct {
-        ty: TyUsePure<'vir>,
-        fields: Vec<LaterSnap<'vir>>,
-    },
     /// Unknown, except outside the values behind mutable references, which
     /// do not change: the referents are not held then (e.g. they are borrowed
-    /// by the result), or the type is an enum, whose deep snapshot is not
-    /// rebuilt. `to_shallow` converts the deep snapshot into the shallow one.
+    /// by the result). `to_shallow` converts the deep snapshot into the
+    /// shallow one.
     Unknown {
         to_shallow: FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
     },
@@ -595,32 +577,6 @@ impl<'vir> LaterSnap<'vir> {
             })
         };
         let tcx = vir::with_vcx(|vcx| vcx.tcx());
-        let is_mut_ref =
-            |ty: ty::Ty<'vir>| matches!(ty.kind(), ty::TyKind::Ref(.., ty::Mutability::Mut));
-        if let ty::TyKind::Adt(adt, args) = ty.kind() {
-            if !adt.is_struct() {
-                return unknown(deps);
-            }
-            // Whether the struct's deep snapshot holds a field's deep snapshot
-            // depends on the field's declared type, not on the type arguments.
-            let identity = ty::GenericArgs::identity_for_item(tcx, adt.did());
-            let mut fields = Vec::new();
-            for field in &adt.non_enum_variant().fields {
-                if !is_mut_ref(field.ty(tcx, identity).skip_normalization()) {
-                    fields.push(Self::Unchanged);
-                    continue;
-                }
-                let field_ty = field.ty(tcx, args).skip_normalization();
-                match Self::new(deps, field_ty, def_id, held, at_lhs)? {
-                    Self::Unknown { .. } => return unknown(deps),
-                    field => fields.push(field),
-                }
-            }
-            return Ok(Self::Struct {
-                ty: deps.require_dep::<TyUsePureEnc>(decomp)?,
-                fields,
-            });
-        }
         // The deep snapshot of the referent reads the referents of the regions
         // in the reference's type. The snapshot of a type parameter is
         // shallow, so the lifetimes in one (`RegionsIn`) are not read.
@@ -629,7 +585,7 @@ impl<'vir> LaterSnap<'vir> {
             .into_iter()
             .filter(|lifetime| matches!(lifetime, GeneralizedLifetime::Region(_)))
             .all(held);
-        if !is_mut_ref(ty) || !read_held {
+        if !read_held {
             return unknown(deps);
         }
         Ok(Self::Rebuilt {
@@ -661,26 +617,6 @@ impl<'vir> LaterSnap<'vir> {
                 }
                 LaterValue::Known(ref_ty.prim_to_snap(addr, metadata, value).upcast_ty())
             }),
-            Self::Struct { ty, ref fields } => {
-                let ty = ty.expect_structlike();
-                let earlier = earlier.downcast_ty();
-                let snaps = ty
-                    .fields
-                    .iter()
-                    .zip(fields)
-                    .map(
-                        |(accessor, field)| match field.snap(accessor.read(earlier)) {
-                            LaterValue::Known(snap) => snap,
-                            LaterValue::Unknown { .. } => {
-                                unreachable!(
-                                    "the field of a struct with a deep snapshot is unknown"
-                                )
-                            }
-                        },
-                    )
-                    .collect();
-                LaterValue::Known(ty.field_snaps_to_snap(snaps).upcast_ty())
-            }
             Self::Unknown { to_shallow } => LaterValue::Unknown {
                 earlier,
                 to_shallow,

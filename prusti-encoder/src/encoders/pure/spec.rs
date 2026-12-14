@@ -31,9 +31,9 @@ pub struct PledgeExpr<'vir> {
 /// The values a specification (e.g. a pledge, or a postcondition over two
 /// states) is reified with, by local, and the local standing for the result.
 #[derive(Debug, Clone, Copy)]
-pub struct SpecArgs<'vir>(&'vir FxHashMap<mir::Local, vir::ExprSnap<'vir>>, mir::Local);
+pub struct PledgeArgs<'vir>(&'vir FxHashMap<mir::Local, vir::ExprSnap<'vir>>, mir::Local);
 
-impl<'vir> std::ops::Index<mir::Local> for SpecArgs<'vir> {
+impl<'vir> std::ops::Index<mir::Local> for PledgeArgs<'vir> {
     type Output = vir::ExprSnap<'vir>;
 
     fn index(&self, index: mir::Local) -> &Self::Output {
@@ -45,7 +45,7 @@ impl<'vir> std::ops::Index<mir::Local> for SpecArgs<'vir> {
     }
 }
 
-impl<'vir> SpecArgs<'vir> {
+impl<'vir> PledgeArgs<'vir> {
     /// Arguments for a specification over two states: outside of `old`, the
     /// arguments are `later`, their values after the call (or once a borrow
     /// of the result expires); inside of it, `pre`, their values before the
@@ -55,12 +55,12 @@ impl<'vir> SpecArgs<'vir> {
         pre: &[vir::ExprSnap<'vir>],
         later: &[vir::ExprSnap<'vir>],
     ) -> Self {
-        let SpecArgs(args, result_local) = PledgeExpr::pledge_args(result, later);
+        let PledgeArgs(args, result_local) = PledgeExpr::pledge_args(result, later);
         let mut args = args.clone();
         for (idx, pre) in pre.iter().enumerate() {
             args.insert(pre_state_key(mir::Local::from_usize(idx + 1)), *pre);
         }
-        vir::with_vcx(|vcx| SpecArgs(vcx.alloc(args), result_local))
+        vir::with_vcx(|vcx| PledgeArgs(vcx.alloc(args), result_local))
     }
 }
 
@@ -72,7 +72,7 @@ impl<'vir> PledgeExpr<'vir> {
     pub fn pledge_args<T: Borrow<vir::ExprSnap<'vir>>>(
         result: vir::ExprSnap<'vir>,
         args: impl IntoIterator<Item = T>,
-    ) -> SpecArgs<'vir> {
+    ) -> PledgeArgs<'vir> {
         let mut all_args: FxHashMap<mir::Local, _> = args
             .into_iter()
             .enumerate()
@@ -80,14 +80,14 @@ impl<'vir> PledgeExpr<'vir> {
             .collect();
         let result_local = (all_args.len() + 1).into();
         all_args.insert(result_local, result);
-        vir::with_vcx(|vcx| SpecArgs(vcx.alloc(all_args), result_local))
+        vir::with_vcx(|vcx| PledgeArgs(vcx.alloc(all_args), result_local))
     }
 
-    pub fn expr(&self, args: SpecArgs<'vir>) -> vir::ExprBool<'vir> {
+    pub fn expr(&self, args: PledgeArgs<'vir>) -> vir::ExprBool<'vir> {
         self.expr.reify(args.0).downcast_ty()
     }
 
-    pub fn expr_at_label(&self, args: SpecArgs<'vir>, label: &'vir str) -> vir::ExprBool<'vir> {
+    pub fn expr_at_label(&self, args: PledgeArgs<'vir>, label: &'vir str) -> vir::ExprBool<'vir> {
         self.expr
             .reify_at(args.0, vir::OldLabel::Label(label))
             .downcast_ty()
@@ -100,7 +100,7 @@ impl<'vir> PledgeExpr<'vir> {
 
 /// The key under which the pre-state snapshot of argument `local` is passed
 /// to a specification over two states, read inside `old` (see
-/// `SpecArgs::two_state`). Without it, `old` reads the argument's
+/// `PledgeArgs::two_state`). Without it, `old` reads the argument's
 /// regular snapshot.
 pub fn pre_state_key(local: mir::Local) -> mir::Local {
     // Far above any real local.
@@ -166,7 +166,8 @@ impl<'vir> MirSpecEncOutput<'vir> {
                     .map(|&decl| vcx.mk_local_ex(decl))
                     .collect::<Vec<_>>()
             };
-            let pledge_args = SpecArgs::two_state(vcx.mk_local_ex(ret), &ex(args), &ex(args_later));
+            let pledge_args =
+                PledgeArgs::two_state(vcx.mk_local_ex(ret), &ex(args), &ex(args_later));
             let pledges = self
                 .pledges
                 .iter()
@@ -181,7 +182,7 @@ impl<'vir> MirSpecEncOutput<'vir> {
 /// State shared by every spec encoded within one `MirSpecEnc` task.
 #[derive(Clone, Copy)]
 struct SpecEncCtx<'vir> {
-    enc_mode: MirSpecEncMode<'vir>,
+    enc_mode: MirSpecEncMode,
     /// The state that the specs hold in.
     state: SpecState,
     context_def_id: DefId,
@@ -218,7 +219,7 @@ fn spec_args<'vir>(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MirSpecEncMode<'vir> {
+pub enum MirSpecEncMode {
     /// Assumes the arguments and the result are available in local variables
     /// `_1p`, ... `_np`, and `_0p`, respectively, all of type `Ref``, i.e.,
     /// their snapshot is taken first.
@@ -234,16 +235,8 @@ pub enum MirSpecEncMode<'vir> {
     /// the postconditions, the arguments outside of `old` are instead their
     /// values after the call, `_1s_later`, ... `_ns_later`. The pledges are
     /// left to be reified, also over two states (see
-    /// `SpecArgs::two_state`).
-    ///
-    /// The inputs among `shallow_inputs` (as locals of the specification,
-    /// whose result follows the arguments) are only given as their shallow
-    /// snapshot, of which the specification cannot read the values behind
-    /// the mutable references: in the axioms of a trait method's
-    /// implementation, those whose type has a deep snapshot but is a type
-    /// parameter of the trait (e.g. `Self`), whose deep snapshot a call
-    /// through the trait does not supply (see `TraitImplItemEnc`).
-    PureWithoutResult { shallow_inputs: &'vir [mir::Local] },
+    /// `PledgeArgs::two_state`).
+    PureWithoutResult,
 }
 
 impl TaskEncoder for MirSpecEnc {
@@ -253,7 +246,7 @@ impl TaskEncoder for MirSpecEnc {
     type TaskDescription<'tcx> = (
         DefId, // The function annotated with specs
         DefId, // Context, i.e., where the specs are emitted
-        MirSpecEncMode<'tcx>,
+        MirSpecEncMode,
     );
 
     type OutputFullDependency<'vir> = MirSpecEncOutput<'vir>;
@@ -343,14 +336,13 @@ impl TaskEncoder for MirSpecEnc {
                         .chain([((local_defs.arg_count + 1).into(), vcx.mk_result(result_ty))])
                         .collect()
                 }
-                MirSpecEncMode::PureWithoutResult { shallow_inputs } => {
-                    let vars = local_defs.spec_vars(vcx, shallow_inputs);
-                    local_iter
-                        .zip(vars.args)
-                        .chain([((local_defs.arg_count + 1).into(), vars.ret)])
-                        .map(|(local, var)| (local, vcx.mk_local_ex(var)))
-                        .collect()
-                }
+                MirSpecEncMode::PureWithoutResult => local_iter
+                    .map(|local| (local, vcx.mk_local_ex(local_defs[local].local_snap)))
+                    .chain([(
+                        (local_defs.arg_count + 1).into(),
+                        vcx.mk_local_ex(local_defs[mir::RETURN_PLACE].local_snap),
+                    )])
+                    .collect(),
             };
             let all_args = vcx.alloc(all_args);
             let pre_args = all_args; // it should be ok to provide more keys than required
@@ -384,13 +376,15 @@ impl TaskEncoder for MirSpecEnc {
                     vcx.alloc(post_args)
                 }
                 MirSpecEncMode::PureWithResult => all_args,
-                MirSpecEncMode::PureWithoutResult { shallow_inputs } => {
-                    let vars = local_defs.spec_vars(vcx, shallow_inputs);
+                MirSpecEncMode::PureWithoutResult => {
                     let snap = |decl| vcx.mk_local_ex(decl);
-                    let pre = vars.args.into_iter().map(snap).collect::<Vec<_>>();
-                    let later = vars.args_later.into_iter().map(snap).collect::<Vec<_>>();
-                    let result = snap(vars.ret);
-                    SpecArgs::two_state(result, &pre, &later).0
+                    let pre = local_defs.local_decl_args().map(snap).collect::<Vec<_>>();
+                    let later = local_defs
+                        .local_decl_args_later()
+                        .map(snap)
+                        .collect::<Vec<_>>();
+                    let result = snap(local_defs.local_decl_ret());
+                    PledgeArgs::two_state(result, &pre, &later).0
                 }
             };
             let posts: Vec<Option<(vir::ExprBool<'_>, Span)>> = posts
@@ -490,10 +484,6 @@ impl MirSpecEnc {
             kind: PureKind::Spec {
                 context: ctx.context_def_id,
                 impure: (ctx.enc_mode == MirSpecEncMode::Impure).then_some(ctx.state),
-                shallow_inputs: match ctx.enc_mode {
-                    MirSpecEncMode::PureWithoutResult { shallow_inputs } => shallow_inputs,
-                    _ => &[],
-                },
             },
             def_id,
             gargs: GArgs::new(

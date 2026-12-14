@@ -5,12 +5,7 @@ use vir::{CallableIdn, FunctionIdn, MethodIdn};
 
 use crate::encoders::{
     Impure, Pure, Purity,
-    ty::{
-        RustTy,
-        impure::TyImpureEnc,
-        lifted::ty_constructor::TyConstructorEnc,
-        pure::{SnapDepth, TyPureEnc},
-    },
+    ty::{RustTy, impure::TyImpureEnc, lifted::ty_constructor::TyConstructorEnc, pure::TyPureEnc},
 };
 
 use super::{GenericParamsEnc, ParamTypEnc};
@@ -151,8 +146,10 @@ impl TaskEncoder for CastersEnc<Pure> {
                 .get_structlike()
                 .is_some_and(|data| data.fields.is_empty())
             {
-                let structlike = deps.require_dep::<TyPureEnc>(concrete)?.expect_structlike();
-                let cons = structlike.field_snaps_to_snap.get(SnapDepth::Shallow);
+                let cons = deps
+                    .require_dep::<TyPureEnc>(concrete)?
+                    .expect_structlike()
+                    .field_snaps_to_snap;
                 Some(cons.call()(&[]))
             } else {
                 None
@@ -376,12 +373,9 @@ impl TaskEncoder for CastersEnc<Impure> {
                 generics.const_exprs(),
             )(None);
 
-            let concrete_snap = (predicate_ref.ref_to_shallow_snap)(
-                self_expr,
-                generics.ty_exprs(),
-                generics.const_exprs(),
-            )
-            .downcast_ty();
+            let concrete_snap =
+                (predicate_ref.ref_to_snap)(self_expr, generics.ty_exprs(), generics.const_exprs())
+                    .downcast_ty();
 
             let concrete_predicate = vcx.mk_predicate_app_expr(concrete_predicate);
 
@@ -391,7 +385,7 @@ impl TaskEncoder for CastersEnc<Impure> {
             let generic_predicate =
                 (generic_ref.ref_to_pred)(self_expr, &[lifted_ty_expr], &[])(None);
 
-            let generic_snap = (generic_ref.ref_to_deep_snap)(self_expr, &[lifted_ty_expr], &[])
+            let generic_snap = (generic_ref.ref_to_snap)(self_expr, &[lifted_ty_expr], &[])
                 .downcast_ty::<vir::PSnap>();
 
             let generic_predicate = vcx.mk_predicate_app_expr(generic_predicate);

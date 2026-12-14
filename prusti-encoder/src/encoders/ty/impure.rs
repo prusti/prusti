@@ -1,16 +1,14 @@
 use std::ops::{Deref, DerefMut};
 
-use pcg::borrow_pcg::region_projection::{ExtractRegionsCtxt, LifetimeProjection};
-use task_encoder::{EncodeFullError, EncodeFullResult, TaskEncoder, TaskEncoderDependencies};
-use vir::{CastType, FunctionIdn, HasType, MethodIdn, PredicateIdn, Reify};
+use task_encoder::{EncodeFullResult, TaskEncoder, TaskEncoderDependencies};
+use vir::{CastType, FunctionIdn, HasType, MethodIdn, PredicateIdn};
 
 use crate::encoders::{Impure, ty::use_impure::TyUseImpure};
 
 use super::{
-    RustTy, RustTyDecomposition, ViperTyDatas,
+    RustTy, ViperTyDatas,
     data::*,
     generics::{GenericParams, GenericParamsEnc},
-    indirect::{IndirectPredicatesEnc, PrustiPcgCtxt, frame_order},
     pure::*,
 };
 
@@ -106,11 +104,12 @@ pub enum TyImpureEncError {
 pub struct TyImpureRef<'vir> {
     /// Constructs the Viper predicate application.
     pub ref_to_pred: PredicateIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap)>,
-    /// Construct deep snapshot from Viper ref.
+    /// Construct snapshot from Viper ref. For a type with a deep snapshot
+    /// (see `RustTyData::has_deep_snapshot`), the shallow one.
+    pub ref_to_snap: FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
+    /// Construct the deep snapshot from Viper ref; `ref_to_snap` if the type
+    /// has no deep snapshot.
     pub ref_to_deep_snap: FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
-    /// Construct shallow snapshot from Viper ref.
-    pub ref_to_shallow_snap:
-        FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
     /// Ref as first argument, followed by type parameters, followed by
     /// snapshot. Ensures predicate access to ref with snapshot value. This
     /// probably shouldn't be accessed directly, instead see
@@ -131,7 +130,7 @@ impl<'vir> task_encoder::OutputRefAny for TyImpureRef<'vir> {}
 pub struct TyImpureEncLocal<'vir> {
     pub fields: Vec<vir::FieldDyn<'vir>>,
     pub predicates: Vec<vir::Predicate<'vir>>,
-    pub function_shallow_snap: vir::Function<'vir>,
+    pub function_snap: vir::Function<'vir>,
     /// `None` if the type has no deep snapshot.
     pub function_deep_snap: Option<vir::Function<'vir>>,
     pub functions: Vec<vir::Function<'vir>>,
@@ -159,39 +158,37 @@ impl TaskEncoder for TyImpureEnc {
         deps: &mut TaskEncoderDependencies<'vir, Self>,
     ) -> EncodeFullResult<'vir, Self> {
         let snap = deps.require_dep::<TyPureEnc>(*task_key)?;
-        let deep_snapshot = snap.snapshot;
-        let shallow_snapshot = snap.shallow_snapshot;
+        let snapshot = snap.shallow_snapshot;
 
         let ty = task_key.zip(snap);
 
         vir::with_vcx(|vcx| {
-            let mut builder =
-                PredicateBuilder::new(deps, vcx, task_key, deep_snapshot, shallow_snapshot);
+            let mut builder = PredicateBuilder::new(deps, vcx, task_key, snapshot, snap.snapshot);
 
             let ref_self_decl = builder.ref_self_decl();
             let ref_self = vcx.mk_local_ex(ref_self_decl);
 
             // assign method
-            let value_decl = vcx.mk_local_decl("value", shallow_snapshot);
+            let value_decl = vcx.mk_local_decl("value", snapshot);
             let value = vcx.mk_local_ex(value_decl);
             let method_assign = builder.inner.method(
                 "assign",
-                (ref_self_decl.ty(), builder.params.ty_args(), builder.params.const_args(), shallow_snapshot),
+                (ref_self_decl.ty(), builder.params.ty_args(), builder.params.const_args(), snapshot),
                 &[],
                 (ref_self_decl, builder.params.ty_decls(), builder.params.const_decls(), value_decl),
                 &[],
                 &[
                     vir::expr! { [builder.ref_to_pred](ref_self, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]]) },
-                    vir::expr! { ([builder.ref_to_shallow_snap](ref_self, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]])) == (value) },
+                    vir::expr! { ([builder.ref_to_snap](ref_self, [..[builder.params.ty_exprs()]], [..[builder.params.const_exprs()]])) == (value) },
                 ],
             );
 
             let data = TyImpureRef {
                 ref_to_pred: builder.ref_to_pred,
+                ref_to_snap: builder.ref_to_snap,
                 ref_to_deep_snap: builder.ref_to_deep_snap,
-                ref_to_shallow_snap: builder.ref_to_shallow_snap,
                 method_assign,
-                to_shallow: snap.to_shallow.map(|f| (f, shallow_snapshot)),
+                to_shallow: snap.to_shallow.map(|f| (f, snapshot)),
             };
             deps.emit_output_ref(*task_key, data)?;
 
@@ -229,12 +226,6 @@ impl TaskEncoder for TyImpureEnc {
             };
             let output = TyData::new(data, specifics).alloc();
 
-            assert!(
-                !builder.has_deep_snapshot || builder.inner.function_deep_snap.is_some(),
-                "{} has a deep snapshot but did not define it",
-                builder.ty.name()
-            );
-
             Ok((builder.inner.build(), output))
         })
     }
@@ -247,7 +238,7 @@ impl TaskEncoder for TyImpureEnc {
             for field_projection in output.functions {
                 program.add_function(field_projection);
             }
-            program.add_function(output.function_shallow_snap);
+            program.add_function(output.function_snap);
             if let Some(function_deep_snap) = output.function_deep_snap {
                 program.add_function(function_deep_snap);
             }
@@ -264,15 +255,13 @@ impl TaskEncoder for TyImpureEnc {
 
 pub(crate) struct PredicateBuilder<'vir> {
     pub(super) params: GenericParams<'vir>,
-    deep_snapshot: vir::TypeSnap<'vir>,
-    shallow_snapshot: vir::TypeSnap<'vir>,
-    /// See `RustTyData::has_deep_snapshot`.
-    has_deep_snapshot: bool,
-    ty: RustTy<'vir>,
+    snapshot: vir::TypeSnap<'vir>,
     pub(super) ref_to_pred: PredicateIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap)>,
-    pub(super) ref_to_deep_snap:
+    pub(super) ref_to_snap:
         FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
-    pub(super) ref_to_shallow_snap:
+    /// The type of the deep snapshot (see `RustTyData::has_deep_snapshot`).
+    deep_snapshot: vir::TypeSnap<'vir>,
+    pub(super) ref_to_deep_snap:
         FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
 
     pub(super) inner: PredicateBuilderInner<'vir>,
@@ -289,7 +278,7 @@ pub(crate) struct PredicateBuilderInner<'vir> {
     pub(crate) methods: Vec<vir::Method<'vir>>,
 
     // TODO: function idents!
-    pub(crate) function_shallow_snap: Option<vir::Function<'vir>>,
+    pub(crate) function_snap: Option<vir::Function<'vir>>,
     pub(crate) function_deep_snap: Option<vir::Function<'vir>>,
 }
 
@@ -298,8 +287,8 @@ impl<'vir> PredicateBuilder<'vir> {
         deps: &mut TaskEncoderDependencies<'vir, E>,
         vcx: &'vir vir::VirCtxt<'vir>,
         ty: RustTy<'vir>,
+        snapshot: vir::TypeSnap<'vir>,
         deep_snapshot: vir::TypeSnap<'vir>,
-        shallow_snapshot: vir::TypeSnap<'vir>,
     ) -> Self {
         let params = deps.require_dep::<GenericParamsEnc>(ty.params).unwrap();
         let name = vir::vir_format!(vcx, "p_{}", ty.name());
@@ -310,45 +299,38 @@ impl<'vir> PredicateBuilder<'vir> {
             functions: Vec::new(),
             methods: Vec::new(),
             predicates: Vec::new(),
-            function_shallow_snap: None,
+            function_snap: None,
             function_deep_snap: None,
         };
 
         let ref_self_decl = inner.ref_self_decl();
         let args = (ref_self_decl.ty(), params.ty_args(), params.const_args());
         let ref_to_pred = inner.predicate_ident("", args);
-        // As in `TyPureBuilder::new`, the depth is separated by a `$`: the
-        // names `deep_snap` and `shallow_snap` would be those of the `snap`
-        // function of the types `Foo_deep` and `Foo_shallow` next to `Foo`.
-        let (ref_to_deep_snap, ref_to_shallow_snap) = if ty.has_deep_snapshot {
-            (
-                inner.function_ident("snap$deep", args, deep_snapshot),
-                inner.function_ident("snap$shallow", args, shallow_snapshot),
-            )
+        let ref_to_snap = inner.function_ident("snap", args, snapshot);
+        // The depth is separated by a `$`, as in `TyPureBuilder::new`.
+        let ref_to_deep_snap = if ty.has_deep_snapshot {
+            inner.function_ident("snap$deep", args, deep_snapshot)
         } else {
-            let snap = inner.function_ident("snap", args, shallow_snapshot);
-            (snap, snap)
+            ref_to_snap
         };
 
         PredicateBuilder {
             params,
-            deep_snapshot,
-            shallow_snapshot,
-            has_deep_snapshot: ty.has_deep_snapshot,
-            ty,
+            snapshot,
             ref_to_pred,
+            ref_to_snap,
+            deep_snapshot,
             ref_to_deep_snap,
-            ref_to_shallow_snap,
             inner,
         }
     }
 
-    pub(crate) fn csnap_type_deep(&self) -> vir::TypeCSnap<'vir> {
-        self.deep_snapshot.downcast_ty()
+    pub(crate) fn csnap_type(&self) -> vir::TypeCSnap<'vir> {
+        self.snapshot.downcast_ty()
     }
 
-    pub(crate) fn csnap_type_shallow(&self) -> vir::TypeCSnap<'vir> {
-        self.shallow_snapshot.downcast_ty()
+    pub(crate) fn csnap_type_deep(&self) -> vir::TypeCSnap<'vir> {
+        self.deep_snapshot.downcast_ty()
     }
 
     pub(crate) fn mk_predicate(
@@ -370,85 +352,35 @@ impl<'vir> PredicateBuilder<'vir> {
         self.inner.predicate(name, args, params, expr)
     }
 
-    /// The permissions to what the mutable references inside the type point
-    /// to, for use as `deep_pres` of a struct or enum. These are the type's
-    /// indirect predicates (as in method contracts) for each of its
-    /// lifetimes, located through the shallow snapshot so that the deep
-    /// snapshot's precondition does not depend on the deep snapshot itself.
-    /// Empty if the type has no deep snapshot.
-    pub(crate) fn indirect_deep_pres(
-        &self,
-        deps: &mut TaskEncoderDependencies<'vir, TyImpureEnc>,
-    ) -> Result<Vec<vir::ExprBool<'vir>>, EncodeFullError<'vir, TyImpureEnc>> {
-        if !self.has_deep_snapshot {
-            return Ok(Vec::new());
-        }
-        let ref_self = self.vcx.mk_local_ex(self.ref_self_decl());
-        let shallow_snap = self.ref_to_shallow_snap.call()(
-            ref_self,
-            self.params.ty_exprs(),
-            self.params.const_exprs(),
-        );
-        let decomp = RustTyDecomposition::identity(self.ty);
-        let mut pres = Vec::new();
-        for region in PrustiPcgCtxt.extract_regions(decomp) {
-            let Some(proj) = LifetimeProjection::new(decomp, region, None, PrustiPcgCtxt) else {
-                continue;
-            };
-            let indirect = deps.require_dep::<IndirectPredicatesEnc>(proj)?;
-            pres.extend(
-                indirect
-                    .predicates
-                    .iter()
-                    .map(|pred| (pred.depth, pred.application.reify(self.vcx, shallow_snap))),
-            );
-        }
-        Ok(frame_order(pres))
-    }
-
-    /// Creates the `deep_snap` function, sets the precondition to
-    /// `acc(ref_to_pred(self, ...)) && deep_pres`, and the body as
+    /// Creates the `snap` function, sets the precondition to
+    /// `acc(ref_to_pred(self, ...))`, and the body as
     /// `unfolding acc(ref_to_pred(self, ...)) in inner`. Note that the `inner`
     /// will be wrapped in an unfolding and should not include it.
-    ///
-    /// `deep_pres` are the permissions beyond the type's own predicate that
-    /// the deep snapshot reads, i.e. those to the referent of a mutable
-    /// reference. They must be framed by the type's predicate: they may only
-    /// reach the referent through the *shallow* snapshot, never through the
-    /// deep one, which would make the function depend on itself.
-    ///
-    /// A no-op if the type has no deep snapshot, in which case
-    /// `ref_to_deep_snap` is the shallow snapshot function.
+    pub(crate) fn mk_snap_function(
+        &mut self,
+        inner: Option<vir::ExprCSnap<'vir>>,
+        posts: &[vir::ExprBool<'vir>],
+    ) {
+        let function = self.mk_snap_function_of(self.ref_to_snap, inner, &[], posts);
+        self.inner.function_snap = Some(function);
+    }
+
+    /// Creates the `snap$deep` function of a type with a deep snapshot, like
+    /// `mk_snap_function` with `deep_pres` added to the precondition: the
+    /// permissions to the values behind the mutable references that the deep
+    /// snapshot reads. They may only locate these through the shallow
+    /// snapshot, as the function would otherwise depend on itself.
     pub(crate) fn mk_deep_snap_function(
         &mut self,
         inner: Option<vir::ExprCSnap<'vir>>,
         deep_pres: &[vir::ExprBool<'vir>],
         posts: &[vir::ExprBool<'vir>],
     ) {
-        if !self.has_deep_snapshot {
-            return;
-        }
-        let function = self.mk_snap_function(self.ref_to_deep_snap, inner, deep_pres, posts);
+        let function = self.mk_snap_function_of(self.ref_to_deep_snap, inner, deep_pres, posts);
         self.inner.function_deep_snap = Some(function);
     }
 
-    /// Creates the `shallow_snap` function, sets the precondition to
-    /// `acc(ref_to_pred(self, ...))`, and the body as
-    /// `unfolding acc(ref_to_pred(self, ...)) in inner`. Note that the `inner`
-    /// will be wrapped in an unfolding and should not include it.
-    pub(crate) fn mk_shallow_snap_function(
-        &mut self,
-        inner: Option<vir::ExprCSnap<'vir>>,
-        posts: &[vir::ExprBool<'vir>],
-    ) {
-        let function = self.mk_snap_function(self.ref_to_shallow_snap, inner, &[], posts);
-        self.inner.function_shallow_snap = Some(function);
-    }
-
-    /// The snapshot function `ident` with the precondition
-    /// `acc(ref_to_pred(self, ...)) && extra_pres` and the body
-    /// `unfolding acc(ref_to_pred(self, ...)) in inner`.
-    fn mk_snap_function(
+    fn mk_snap_function_of(
         &mut self,
         ident: FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
         inner: Option<vir::ExprCSnap<'vir>>,
@@ -614,7 +546,7 @@ impl<'vir> PredicateBuilderInner<'vir> {
         TyImpureEncLocal {
             fields: self.fields,
             predicates: self.predicates,
-            function_shallow_snap: self.function_shallow_snap.unwrap(),
+            function_snap: self.function_snap.unwrap(),
             function_deep_snap: self.function_deep_snap,
             functions: self.functions,
             method_assign,

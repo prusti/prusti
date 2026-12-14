@@ -7,7 +7,7 @@ use crate::encoders::{
     ty::{
         LazyRustTy, RustTyDatas, RustTyDecomposition,
         generics::{GArgs, GArgsCastEnc, GArgsTyEnc, GParams},
-        pure::{SnapDepth, TyPureEnc},
+        pure::TyPureEnc,
         use_inhabited::{TyUseInhabitedEnc, TyUseInhabitedRef},
     },
 };
@@ -70,8 +70,7 @@ pub struct TyUseImpureMutRef<'vir> {
     metadata_caster: GArgCaster<'vir, crate::encoders::Pure>,
     args: GArgsTy<'vir>,
     impure: <ImpureTyDatas as TyDatas<'vir>>::MutRefData,
-    ref_to_shallow_snap:
-        vir::FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
+    ref_to_snap: vir::FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
 }
 
 /// Reads the value behind a mutable reference from the heap, given its
@@ -244,7 +243,7 @@ impl<'a, 'vir> TyUseImpureWalker<'a, 'vir> {
                     metadata_caster,
                     args: self.args_t,
                     impure: *data.1,
-                    ref_to_shallow_snap: ty.1.ref_to_shallow_snap,
+                    ref_to_snap: ty.1.ref_to_snap,
                 })
             }
             TySpecifics::Raw(data) => {
@@ -446,28 +445,33 @@ impl<'vir> TyUseImpureData<'vir> {
         (self.impure.ref_to_pred)(self_ref, self.args.get_ty(), self.args.get_const())(perm)
     }
 
-    /// Calls the predicate (heap) dependent deep snapshot construction function.
-    pub fn ref_to_deep_snap<Curr, Next>(
+    /// Calls the predicate (heap) dependent snapshot construction function.
+    /// For a type with a deep snapshot (see `RustTyData::has_deep_snapshot`),
+    /// this is the shallow one.
+    pub fn ref_to_snap<Curr, Next>(
         &self,
         self_ref: vir::ExprGenRef<'vir, Curr, Next>,
     ) -> vir::ExprGenSnap<'vir, Curr, Next> {
-        self.impure.ref_to_deep_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
+        self.impure.ref_to_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
     }
 
+    /// The type of the deep snapshot (see `ref_to_deep_snap`).
     pub fn snapshot(&self) -> vir::TypeSnap<'vir> {
         self.impure.ref_to_deep_snap.result()
     }
 
     pub fn shallow_snapshot(&self) -> vir::TypeSnap<'vir> {
-        self.impure.ref_to_shallow_snap.result()
+        self.impure.ref_to_snap.result()
     }
 
-    /// Calls the predicate (heap) dependent shallow snapshot construction function.
-    pub fn ref_to_shallow_snap<Curr, Next>(
+    /// Calls the predicate (heap) dependent deep snapshot construction
+    /// function, which also needs the permissions to the values behind the
+    /// mutable references; `ref_to_snap` for a type without a deep snapshot.
+    pub fn ref_to_deep_snap<Curr, Next>(
         &self,
         self_ref: vir::ExprGenRef<'vir, Curr, Next>,
     ) -> vir::ExprGenSnap<'vir, Curr, Next> {
-        self.impure.ref_to_shallow_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
+        self.impure.ref_to_deep_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
     }
 }
 
@@ -611,7 +615,7 @@ impl<'vir> TyData<'vir, UseImpureTyDatas> {
                 vir::with_vcx(|vcx| {
                     let discr = data
                         .discr_ty()
-                        .ref_to_deep_snap(data.discr(self_ref))
+                        .ref_to_snap(data.discr(self_ref))
                         .downcast_ty::<vir::CSnap>();
                     std::iter::once(vcx.mk_unfold_stmt(pred_app))
                         .chain(data.variant_inhabited.iter().map(
@@ -775,13 +779,9 @@ impl<'vir> TyUseImpureMutRef<'vir> {
         self_ref: vir::ExprRef<'vir>,
         label: Option<vir::OldLabel<'vir>>,
     ) -> vir::ExprRef<'vir> {
-        // Only the address is read, so the shallow snapshot suffices: the
-        // referent's predicate (required by the deep snapshot) may not be
-        // held in the right form, e.g. while casting it.
-        let snap =
-            self.ref_to_shallow_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
-                .downcast_ty();
-        let deref = self.impure.pure.deref_access.get(SnapDepth::Shallow).call()(snap);
+        let snap = self.ref_to_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
+            .downcast_ty();
+        let deref = self.impure.pure.shallow_deref_access.call()(snap);
         vir::with_vcx(|vcx| vcx.maybe_apply_label(deref, label))
     }
 

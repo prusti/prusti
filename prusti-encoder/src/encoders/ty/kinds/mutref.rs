@@ -5,7 +5,7 @@ use crate::encoders::{
         data::TyData,
         generics::{ParamTypEnc, TyExprEnc},
         impure::{PredicateBuilder, TyImpureEnc, TyImpureMutRef, TyImpureMutRefData},
-        pure::{AdtBuilder, PureTyDatas, SnapDepth, TyPureEnc, TyPureMutRef, TyPureMutRefData},
+        pure::{AdtBuilder, PureTyDatas, TyPureEnc, TyPureMutRef, TyPureMutRefData},
     },
 };
 use task_encoder::{EncodeFullError, TaskEncoderDependencies};
@@ -26,32 +26,28 @@ pub(crate) fn ty_pure<'vir>(
     let (field_snaps_to_snap, field_access) =
         builder.constructor("", (vir::TYPE_REF, metadata, referent), None);
 
-    let (field_snaps_to_snap_shallow, field_access_shallow) =
-        builder.shallow_constructor("", (vir::TYPE_REF, metadata), None);
-
-    let deref_access = builder.by_snap_depth(
-        field_access[0].downcast_ty(),
-        Some(field_access_shallow[0].downcast_ty()),
-    );
-    let metadata_access = builder.by_snap_depth(
-        field_access[1].downcast_ty(),
-        Some(field_access_shallow[1].downcast_ty()),
-    );
+    let (shallow_ty, prim_to_shallow_snap, shallow_access) =
+        builder.shallow_constructor((vir::TYPE_REF, metadata));
+    let deref_access = field_access[0].downcast_ty();
+    let metadata_access = field_access[1].downcast_ty();
 
     // The shallow snapshot keeps the address and the metadata.
     builder.define_to_shallow(|_, snap| {
-        Some(field_snaps_to_snap_shallow.call()(
-            deref_access.get(SnapDepth::Deep).call()(snap),
-            metadata_access.get(SnapDepth::Deep).call()(snap),
+        Some(prim_to_shallow_snap.call()(
+            deref_access.call()(snap),
+            metadata_access.call()(snap),
         ))
     });
 
     Ok(TyPureMutRefData {
-        prim_to_deep_snap: field_snaps_to_snap,
-        prim_to_shallow_snap: field_snaps_to_snap_shallow,
+        prim_to_snap: field_snaps_to_snap,
         deref_access,
         metadata_access,
         value_access: field_access[2].downcast_ty(),
+        shallow_ty,
+        prim_to_shallow_snap,
+        shallow_deref_access: shallow_access[0].downcast_ty(),
+        shallow_metadata_access: shallow_access[1].downcast_ty(),
     })
 }
 
@@ -66,7 +62,7 @@ pub(crate) fn ty_impure<'vir>(
     let inner_type = data.0.referent.decompose(task_key.0.params);
     let inner_type_impure = deps.require_dep::<TyUseImpureEnc>(inner_type)?;
 
-    let snap_type = builder.csnap_type_shallow();
+    let snap_type = builder.csnap_type();
     let metadata_type = deps
         .require_ref::<TyUsePureEnc>(metadata_decomp)?
         .snapshot
@@ -99,16 +95,14 @@ pub(crate) fn ty_impure<'vir>(
     let metadata = vir::expr! { [metadata_field](ref_self) };
 
     // Ref-to-snap
-    builder.mk_shallow_snap_function(
+    builder.mk_snap_function(
         Some(data.1.prim_to_shallow_snap.call()(addr, metadata)),
-        &[metadata_typ(data
-            .1
-            .metadata_access
-            .get(SnapDepth::Shallow)
-            .call()(vcx.mk_result(snap_type)))],
+        &[metadata_typ(data.1.shallow_metadata_access.call()(
+            vcx.mk_result(snap_type),
+        ))],
     );
-    let shallow_addr = data.1.deref_access.get(SnapDepth::Shallow).call()(
-        builder.ref_to_shallow_snap.call()(
+    let shallow_addr = data.1.shallow_deref_access.call()(
+        builder.ref_to_snap.call()(
             ref_self,
             builder.params.ty_exprs(),
             builder.params.const_exprs(),
@@ -116,14 +110,14 @@ pub(crate) fn ty_impure<'vir>(
         .downcast_ty(),
     );
     builder.mk_deep_snap_function(
-        Some(data.1.prim_to_deep_snap.call()(
+        Some(data.1.prim_to_snap.call()(
             addr,
             metadata,
             inner_type_impure.ref_to_deep_snap(addr).downcast_ty(),
         )),
         &[inner_type_impure.ref_to_pred(vcx, shallow_addr, None)],
         &[
-            metadata_typ(data.1.metadata_access.get(SnapDepth::Deep).call()(
+            metadata_typ(data.1.metadata_access.call()(
                 vcx.mk_result(builder.csnap_type_deep()),
             )),
             vcx.mk_eq_expr(
