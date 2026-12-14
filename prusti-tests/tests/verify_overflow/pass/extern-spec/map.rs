@@ -3,13 +3,6 @@
 use prusti_contracts::*;
 
 #[extern_spec]
-impl<T> std::option::Option<T> {
-    #[trusted]
-    #[pure]
-    pub fn is_some(&self) -> bool;
-}
-
-#[extern_spec]
 impl<K, V, S: std::hash::BuildHasher, A> std::collections::HashMap<K, V, S, A>
 where
     A: std::alloc::Allocator,
