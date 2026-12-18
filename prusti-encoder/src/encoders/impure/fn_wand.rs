@@ -1,6 +1,6 @@
 use crate::encoders::{
     EncodeResult, ImpureEncVisitor, MirLocalDefEncOutput, MirSpecEnc,
-    mir_fn::report_dep_error,
+    mir_fn::{RustSignature, report_dep_error},
     pure::spec::{EncodedPledge, MirSpecEncMode, PledgeArgs, PledgeExpr},
     ty::{
         RustTyDecomposition,
@@ -10,11 +10,14 @@ use crate::encoders::{
 };
 use pcg::borrow_pcg::{
     FunctionData, FunctionShape, FunctionShapeInput, FunctionShapeNode, FunctionShapeOutput,
-    MakeFunctionShapeError, region_projection::Generalized, state::BorrowsState,
+    GeneralizedLifetime, MakeFunctionShapeError,
+    region_projection::{ExtractRegionsCtxt, Generalized},
+    state::BorrowsState,
 };
 use prusti_interface::PrustiError;
 use prusti_rustc_interface::{
     data_structures::fx::{FxHashMap, FxHashSet},
+    index::IndexVec,
     middle::{mir, ty},
     span::def_id::DefId,
 };
@@ -55,10 +58,15 @@ impl<'vir, E: TaskEncoder> ImpureEncVisitor<'vir, '_, E> {
         let args = PledgeExpr::pledge_args(result, args);
 
         for wand_data in self.wands.viper_wands() {
-            let Some(wand) = self
-                .wands
-                .mk_wand(&wand_data, args, None, None, self.vcx, self.deps)
-            else {
+            let Some(wand) = self.wands.mk_wand(
+                &wand_data,
+                args,
+                None,
+                None,
+                WandPledges::Own,
+                self.vcx,
+                self.deps,
+            ) else {
                 continue;
             };
             let rhs = wand_data
@@ -106,6 +114,18 @@ impl<'vir, E: TaskEncoder> ImpureEncVisitor<'vir, '_, E> {
 }
 
 type EncodedPledges<'vir> = Vec<EncodedPledge<'vir>>;
+
+/// The pledges a wand carries.
+#[derive(Clone, Copy, Debug)]
+pub enum WandPledges<'vir> {
+    /// The function's own pledges (see `WandData::pledges`).
+    Own,
+    /// A pledge in place of the function's own, over the arguments and the
+    /// result in the callee's generic context and without an expiry
+    /// obligation, e.g. that of a call through a trait (see
+    /// `trait_fn::stub_pledge`).
+    Replaced(Option<EncodedPledge<'vir>>),
+}
 
 /// Not tied to a caller or callee context. `indirect_pres`, `indirect_posts`,
 /// `wand_posts`, and `package_wands` are identity-substituted and intended for
@@ -219,7 +239,7 @@ impl<'vir> WandEncOutput<'vir> {
     ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
         self.inputs().filter_map(|g| {
             self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
-                local_defs[i].impure_snap
+                local_defs[i].impure_shallow_snap
             })
         })
     }
@@ -240,24 +260,35 @@ impl<'vir> WandEncOutput<'vir> {
             .filter(|i| !self.blocked_inputs().contains(i))
             .filter_map(|lp| {
                 self.encode_predicates_for_function_shape_node(vcx, deps, lp, None, |i| {
-                    vcx.mk_old_expr(local_defs[i].impure_snap)
+                    vcx.mk_old_expr(local_defs[i].impure_shallow_snap)
                 })
             })
             .collect::<Vec<_>>()
             .into_iter();
 
-        let output_posts = self.outputs().filter_map(|g| {
-            self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
-                local_defs[i].impure_snap
-            })
-        });
-        unblocked_input_posts.chain(output_posts)
+        unblocked_input_posts.chain(self.indirect_output_posts(vcx, local_defs, deps))
     }
 
+    /// The part of `indirect_posts` for what the result points to.
+    pub fn indirect_output_posts<'a, E: TaskEncoder>(
+        &'a self,
+        vcx: &'vir vir::VirCtxt<'vir>,
+        local_defs: &'a MirLocalDefEncOutput<'vir>,
+        deps: &'a mut TaskEncoderDependencies<'vir, E>,
+    ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
+        self.outputs().filter_map(|g| {
+            self.encode_predicates_for_function_shape_node(vcx, deps, g, None, |i| {
+                local_defs[i].impure_shallow_snap
+            })
+        })
+    }
+
+    /// The wands of the function's contract, carrying `pledges`.
     pub fn wand_posts<'a, E: TaskEncoder>(
         &'a self,
         vcx: &'vir vir::VirCtxt<'vir>,
         local_defs: &'a MirLocalDefEncOutput<'vir>,
+        pledges: WandPledges<'vir>,
         deps: &'a mut TaskEncoderDependencies<'vir, E>,
     ) -> impl Iterator<Item = vir::ExprBool<'vir>> + 'a {
         let wand_result =
@@ -270,7 +301,7 @@ impl<'vir> WandEncOutput<'vir> {
 
         // TODO: wands for late-bound regions
         self.viper_wands().into_iter().filter_map(move |wand_data| {
-            let wand = self.mk_wand(&wand_data, args, None, None, vcx, deps)?;
+            let wand = self.mk_wand(&wand_data, args, None, None, pledges, vcx, deps)?;
             Some(vcx.mk_let_expr(
                 wand_result,
                 local_defs[mir::RETURN_PLACE].impure_snap,
@@ -279,11 +310,15 @@ impl<'vir> WandEncOutput<'vir> {
         })
     }
 
+    /// The wands of a call, carrying `pledges` (as the callee's contract
+    /// does, see `MethodCallEncOutput::wand_pledges`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn call_wands<E: TaskEncoder>(
         &self,
         arguments: &[vir::ExprSnap<'vir>],
         (label_pre, label_post): (&'vir str, &'vir str),
         call_ctx: GArgs<'vir>,
+        pledges: WandPledges<'vir>,
         visitor: &mut ImpureEncVisitor<'vir, '_, E>,
         blocks_input: impl Fn(WandRhsKey) -> bool,
     ) -> Vec<vir::Wand<'vir>> {
@@ -306,6 +341,7 @@ impl<'vir> WandEncOutput<'vir> {
                 args,
                 Some(label_pre),
                 Some(call_ctx),
+                pledges,
                 visitor.vcx,
                 visitor.deps,
             ) else {
@@ -316,22 +352,37 @@ impl<'vir> WandEncOutput<'vir> {
         wands
     }
 
+    /// The wand of `wand_data`, carrying `pledges`.
+    #[allow(clippy::too_many_arguments)]
     fn mk_wand<E: TaskEncoder>(
         &self,
         wand_data: &WandData<'vir>,
         pledge_args: PledgeArgs<'vir>,
         pledge_old_label: Option<&'vir str>,
         call_ctx: WandCallContext<'vir>,
+        pledges: WandPledges<'vir>,
         vcx: &'vir vir::VirCtxt<'vir>,
         deps: &mut TaskEncoderDependencies<'vir, E>,
     ) -> Option<vir::Wand<'vir>> {
         debug_assert!(!wand_data.lhs.is_empty());
         let generics = self.generics_subst(call_ctx, vcx, deps);
+        let (pledges, pledges_args) = match &pledges {
+            WandPledges::Own => (wand_data.pledges.as_slice(), pledge_args),
+            WandPledges::Replaced(pledge) => {
+                let pledges_args = match (pledge, call_ctx) {
+                    (Some(_), Some(call_args)) => {
+                        self.cast_to_callee_ctx(pledge_args, call_args, deps)
+                    }
+                    _ => pledge_args,
+                };
+                (pledge.as_slice(), pledges_args)
+            }
+        };
         let pledge_expr = |pledge: &PledgeExpr<'vir>| match pledge_old_label {
             Some(label) => {
-                vcx.with_local_subst(generics, || pledge.expr_at_label(pledge_args, label))
+                vcx.with_local_subst(generics, || pledge.expr_at_label(pledges_args, label))
             }
-            None => pledge.expr(pledge_args),
+            None => pledge.expr(pledges_args),
         };
         let rhs = wand_data.rhs.iter().filter_map(|g| {
             self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
@@ -340,8 +391,7 @@ impl<'vir> WandEncOutput<'vir> {
         });
         let rhs = rhs
             .chain(
-                wand_data
-                    .pledges
+                pledges
                     .iter()
                     .map(|pledge| pledge_expr(&pledge.expiry_postcondition)),
             )
@@ -360,14 +410,33 @@ impl<'vir> WandEncOutput<'vir> {
         });
         let lhs = lhs
             .chain(
-                wand_data
-                    .pledges
+                pledges
                     .iter()
                     .filter_map(|pledge| pledge.expiry_obligation.as_ref().map(pledge_expr)),
             )
             .collect::<Vec<_>>();
         let lhs = vcx.mk_conj(&lhs);
         Some(vcx.mk_wand(lhs, rhs))
+    }
+
+    /// `pledge_args`, given at a call with `call_args`, cast to the callee's
+    /// generic context.
+    fn cast_to_callee_ctx<E: TaskEncoder>(
+        &self,
+        pledge_args: PledgeArgs<'vir>,
+        call_args: GArgs<'vir>,
+        deps: &mut TaskEncoderDependencies<'vir, E>,
+    ) -> PledgeArgs<'vir> {
+        // As in `generics_subst`, a wand has no way to report an encoding
+        // error.
+        let (inputs, output) = RustSignature::new(self.function_data.def_id())
+            .casters(call_args, deps)
+            .unwrap();
+        let args = inputs.iter().enumerate().map(|(idx, caster)| {
+            caster.cast_to_callee_ctx(pledge_args[mir::Local::from_usize(idx + 1)])
+        });
+        let result = output.cast_to_callee_ctx(pledge_args[mir::RETURN_PLACE]);
+        PledgeExpr::pledge_args(result, args.collect::<Vec<_>>())
     }
 
     /// The pledges are encoded once, at the callee's identity substitution,
@@ -438,6 +507,11 @@ impl<'vir> WandData<'vir> {
         debug_assert!(!lhs.is_empty());
         debug_assert!(!rhs.is_empty());
         Self { rhs, lhs, pledges }
+    }
+
+    /// The lifetime projections of the arguments that the wand gives back.
+    pub fn given_back(&self) -> impl Iterator<Item = WandRhsKey> + '_ {
+        self.rhs.iter().copied()
     }
 }
 
@@ -603,6 +677,25 @@ impl<'vir> WandEncOutput<'vir> {
         self.wands
             .iter()
             .flat_map(|wand| wand.rhs.iter().copied())
+            .collect()
+    }
+
+    /// The lifetimes of `inputs`, each with its argument, as they appear in
+    /// the identity signature (see `fn_sig`).
+    pub fn input_lifetimes(
+        &self,
+        vcx: &'vir vir::VirCtxt<'vir>,
+        inputs: impl IntoIterator<Item = FunctionShapeInput<Generalized>>,
+    ) -> FxHashSet<(mir::Local, GeneralizedLifetime<'vir>)> {
+        let sig = self.fn_sig(vcx, None);
+        inputs
+            .into_iter()
+            .map(|input| {
+                let ty = FunctionShapeNode::from(input).ty(sig);
+                let lifetimes: IndexVec<_, GeneralizedLifetime<'vir>> =
+                    vcx.tcx().extract_regions(ty);
+                (input.mir_local(), lifetimes[input.region_idx()])
+            })
             .collect()
     }
 

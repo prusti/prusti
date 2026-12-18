@@ -33,15 +33,19 @@ pub(super) fn ty_pure_variant<'vir>(
     deps: &mut TaskEncoderDependencies<'vir, TyPureEnc>,
     builder: &mut AdtBuilder<'vir>,
 ) -> Result<StructData<'vir, PureTyDatas>, EncodeFullError<'vir, TyPureEnc>> {
-    let field_tys = data
+    let field_refs = data
         .fields
         .iter()
-        .map(|f| {
-            let ty = f.decompose(task_key.params);
-            Ok(deps.require_ref::<TyUsePureEnc>(ty)?.snapshot)
-        })
+        .map(|f| deps.require_ref::<TyUsePureEnc>(f.decompose(task_key.params)))
         .collect::<Result<Vec<_>, _>>()?;
-    let field_tys = builder.vcx.alloc_slice(&field_tys);
+    // The snapshot holds the shallow snapshots of the fields (see
+    // `RustTyData::has_deep_snapshot`).
+    let field_tys = builder.vcx.alloc_slice(
+        &field_refs
+            .iter()
+            .map(|f| f.shallow_snapshot)
+            .collect::<Vec<_>>(),
+    );
     let (field_snaps_to_snap, des) = builder.constructor(prefix, field_tys, discr);
 
     // For a `Box`, its extras and the address of its (dynamic) value field.
@@ -81,6 +85,8 @@ pub(super) fn ty_pure_variant<'vir>(
             };
             TyPureFieldData {
                 read: read.downcast_ty(),
+                shallow_ty: field_refs[idx].shallow_snapshot,
+                to_shallow: field_refs[idx].to_shallow,
                 ref_to_field_ref,
             }
         })

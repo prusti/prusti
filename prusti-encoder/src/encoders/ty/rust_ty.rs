@@ -76,6 +76,7 @@ impl<'tcx> RustTyDecomposition<'tcx> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::None,
             user_level: false,
+            has_deep_snapshot: false,
         };
         let specifics = TySpecifics::Param(RustParamData::Generic);
         TyData::<RustTyDatas>::new(data, specifics).alloc()
@@ -276,6 +277,11 @@ pub struct RustTyData<'tcx> {
     /// rustc or the encoding adds, which the simplifier may fold away (see
     /// `add_user_adt`).
     pub user_level: bool,
+    /// Whether the type has a deep snapshot that differs from its shallow
+    /// one, i.e. one that holds the value behind a mutable reference: only a
+    /// mutable reference has one. Any other type has a single snapshot, which
+    /// holds the shallow snapshots of the mutable references in it.
+    pub has_deep_snapshot: bool,
 }
 
 /// Which of the sizedness traits (`Sized`, `MetaSized`, `PointeeSized`) the
@@ -440,6 +446,7 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
                 ty::TyKind::Array(..) | ty::TyKind::Slice(_) => true,
                 _ => false,
             },
+            has_deep_snapshot: matches!(ty.kind(), ty::TyKind::Ref(_, _, ty::Mutability::Mut)),
         };
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)
     }
@@ -454,6 +461,7 @@ impl<'tcx> TyData<'tcx, RustTyDatas> {
             special: RustTySpecial::None,
             sizedness: RustTySizedness::from_ty(ty),
             user_level: false,
+            has_deep_snapshot: false,
         };
         let specifics = TySpecifics::from_prim_ty(ty);
         RustTyDecomposition::new(Self::new(data, specifics).alloc(), args)

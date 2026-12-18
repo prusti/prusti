@@ -138,7 +138,10 @@ type EncResult<'vir, T> = Result<T, EncodeFullError<'vir, TyUsePureEnc>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct TyUsePureRef<'vir> {
+    /// The deep snapshot (see `TyPureRef`).
     pub snapshot: vir::TypeSnap<'vir>,
+    pub shallow_snapshot: vir::TypeSnap<'vir>,
+    pub to_shallow: Option<vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>>,
     args: GArgsTy<'vir>,
     ty_pure_ref: TyPureRef<'vir>,
 }
@@ -173,6 +176,8 @@ impl TaskEncoder for TyUsePureEnc {
         let inner = TyUsePureRef {
             args,
             snapshot,
+            shallow_snapshot: ty_pure_ref.shallow_snapshot,
+            to_shallow: ty_pure_ref.to_shallow,
             ty_pure_ref,
         };
         deps.emit_output_ref(*task_key, inner)?;
@@ -352,6 +357,37 @@ impl<'vir> TyUsePureRef<'vir> {
     pub fn unreachable_to_snap<Curr, Next>(&self) -> vir::ExprGenSnap<'vir, Curr, Next> {
         self.ty_pure_ref.unreachable_to_snap.call()(self.args.get_ty(), self.args.get_const())
     }
+
+    /// Whether `snap` is the shallow snapshot of a type that has a deep one,
+    /// i.e. it lacks the values behind mutable references.
+    pub fn is_shallow<Curr, Next>(&self, snap: vir::ExprGenSnap<'vir, Curr, Next>) -> bool {
+        self.to_shallow.is_some() && snap.ty() == self.shallow_snapshot
+    }
+
+    /// The shallow snapshot of `snap`, which is either snapshot.
+    pub fn shallow_snap_of<Curr, Next>(
+        &self,
+        snap: vir::ExprGenSnap<'vir, Curr, Next>,
+    ) -> vir::ExprGenSnap<'vir, Curr, Next> {
+        to_shallow(self.to_shallow.map(|f| (f, self.shallow_snapshot)), snap)
+    }
+}
+
+/// The shallow snapshot of `snap`, given the conversion and the type of the
+/// shallow snapshot (if the type has a deep snapshot).
+pub(super) fn to_shallow<'vir, Curr, Next>(
+    to_shallow: Option<(
+        vir::FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+        vir::TypeSnap<'vir>,
+    )>,
+    snap: vir::ExprGenSnap<'vir, Curr, Next>,
+) -> vir::ExprGenSnap<'vir, Curr, Next> {
+    match to_shallow {
+        Some((to_shallow, shallow_ty)) if snap.ty() != shallow_ty => {
+            to_shallow.call()(snap.downcast_ty()).upcast_ty()
+        }
+        _ => snap,
+    }
 }
 
 impl<'vir> TyData<'vir, UsePureTyDatas> {
@@ -476,27 +512,56 @@ impl<'vir> TyUsePureMutRef<'vir> {
         self.pure.prim_to_snap.call()(ref_, metadata, self.cast_to_callee_ctx(val))
     }
 
+    /// Construct the shallow snapshot (address and metadata only), e.g. for
+    /// assigning a new reference.
+    pub fn prim_to_shallow_snap<Curr, Next>(
+        &self,
+        ref_: vir::ExprGenRef<'vir, Curr, Next>,
+        metadata: vir::ExprGenSnap<'vir, Curr, Next>,
+    ) -> vir::ExprGenCSnap<'vir, Curr, Next> {
+        let metadata = self
+            .metadata_caster
+            .cast_to_callee_ctx(metadata)
+            .downcast_ty();
+        self.pure.prim_to_shallow_snap.call()(ref_, metadata)
+    }
+
+    /// Whether `snap` is the shallow snapshot, without the referent's value.
+    pub fn is_shallow<Curr, Next>(&self, snap: vir::ExprGenCSnap<'vir, Curr, Next>) -> bool {
+        snap.ty() == self.pure.shallow_ty.downcast_ty()
+    }
+
     pub fn deref_access<Curr, Next>(
         &self,
         snap: vir::ExprGenCSnap<'vir, Curr, Next>,
     ) -> vir::ExprGenRef<'vir, Curr, Next> {
-        self.pure.deref_access.call()(snap)
+        if self.is_shallow(snap) {
+            self.pure.shallow_deref_access.call()(snap)
+        } else {
+            self.pure.deref_access.call()(snap)
+        }
     }
 
     pub fn metadata_access<Curr, Next>(
         &self,
         snap: vir::ExprGenCSnap<'vir, Curr, Next>,
     ) -> vir::ExprGenSnap<'vir, Curr, Next> {
-        let metadata = self.pure.metadata_access.call()(snap);
+        let metadata = if self.is_shallow(snap) {
+            self.pure.shallow_metadata_access.call()(snap)
+        } else {
+            self.pure.metadata_access.call()(snap)
+        };
         self.metadata_caster
             .cast_to_caller_ctx(metadata.upcast_ty())
     }
 
-    /// Function to access the value (beware that this may not be set).
+    /// Function to access the value, only in the deep snapshot.
+    #[track_caller]
     pub fn value_access<Curr, Next>(
         &self,
         snap: vir::ExprGenCSnap<'vir, Curr, Next>,
     ) -> vir::ExprGenSnap<'vir, Curr, Next> {
+        assert!(!self.is_shallow(snap), "no value in a shallow snapshot");
         self.cast_to_caller_ctx(self.pure.value_access.call()(snap))
     }
 
@@ -675,6 +740,8 @@ impl<'vir> TyUsePureStruct<'vir> {
         self.field_snaps_to_snap(snaps)
     }
 
+    /// The snapshot with the given (deep or shallow) snapshots of the fields,
+    /// of which it holds the shallow ones.
     pub fn field_snaps_to_snap<Curr, Next>(
         &self,
         mut snaps: Vec<vir::ExprGenSnap<'vir, Curr, Next>>,
@@ -682,6 +749,10 @@ impl<'vir> TyUsePureStruct<'vir> {
         assert_eq!(snaps.len(), self.fields.len());
         for (snap, field) in snaps.iter_mut().zip(&self.fields) {
             *snap = field.caster.cast_to_callee_ctx(*snap);
+        }
+        for (snap, field) in snaps.iter_mut().zip(&self.fields) {
+            let field_to_shallow = field.pure.to_shallow.map(|f| (f, field.pure.shallow_ty));
+            *snap = to_shallow(field_to_shallow, *snap);
         }
         self.pure.field_snaps_to_snap.call()(&snaps)
     }

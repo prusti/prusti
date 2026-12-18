@@ -5,6 +5,9 @@
 //   (silently, as nothing else gives the collision away);
 // - `Made`: additionally, its two `make` methods would be two Viper methods
 //   of the same name.
+// The names of the separate snapshots of a type with a deep snapshot must not
+// be those of other types either: `Foo_shallow`, `Foo_deep` and
+// `Foo_to_shallow` next to `Foo`.
 
 use prusti_contracts::*;
 
@@ -62,6 +65,31 @@ const _: () = {
         }
     }
 };
+
+pub struct Foo<'a> {
+    pub r: &'a mut i32,
+}
+
+#[allow(non_camel_case_types)]
+pub struct Foo_shallow {
+    pub v: u8,
+}
+
+#[allow(non_camel_case_types)]
+pub struct Foo_deep {
+    pub v: u8,
+}
+
+#[allow(non_camel_case_types)]
+pub struct Foo_to_shallow {
+    pub v: u8,
+}
+
+pub fn deep_snapshot_names(x: &mut i32, _f: Foo_shallow, _g: Foo_deep, _h: Foo_to_shallow) {
+    let s = Foo { r: x };
+    *s.r = 4;
+    prusti_assert!(*x == 4);
+}
 
 #[ensures(false)] //~ ERROR: postcondition might not hold
 pub fn canary() {}

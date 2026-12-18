@@ -190,9 +190,11 @@ pub fn encode_all_in_crate<'tcx>(tcx: ty::TyCtxt<'tcx>) {
                 let (is_pure, is_trusted) = crate::encoders::with_proc_spec(
                     SpecQuery::GetProcKind(def_id, ty::List::identity_for_item(tcx, def_id)),
                     |proc_spec| {
-                        // Report an invalid trait-to-impl kind refinement once,
-                        // here, rather than on every purity query.
+                        // Report an invalid trait-to-impl kind refinement and
+                        // unsupported pledge refinements once, here, rather
+                        // than on every query.
                         crate::encoders::report_kind_refinement_error(def_id, &proc_spec.kind);
+                        crate::encoders::report_pledge_refinement_error(def_id, &proc_spec.pledges);
                         let is_pure = crate::encoders::kind_is_pure(&proc_spec.kind);
                         let is_trusted = crate::encoders::spec_is_trusted(proc_spec, def_id);
                         (is_pure, is_trusted)
@@ -220,11 +222,23 @@ pub fn encode_all_in_crate<'tcx>(tcx: ty::TyCtxt<'tcx>) {
         match tcx.def_kind(def_id) {
             hir::def::DefKind::Trait => {
                 let _ = TraitEnc::encode(def_id.to_def_id(), false, tcx.def_span(def_id));
+                report_trait_pledge_obligation_errors(tcx, def_id.to_def_id());
             }
             hir::def::DefKind::Impl { of_trait: true } => {
                 let _ = TraitImplEnc::encode(def_id.to_def_id(), false, tcx.def_span(def_id));
+                report_trait_pledge_obligation_errors(tcx, def_id.to_def_id());
             }
             _ => (),
+        }
+    }
+}
+
+/// Report the unsupported expiry obligations of the methods of `def_id`, a
+/// trait or a trait impl (see `report_trait_pledge_obligation_error`).
+fn report_trait_pledge_obligation_errors(tcx: ty::TyCtxt<'_>, def_id: DefId) {
+    for item in tcx.associated_items(def_id).in_definition_order() {
+        if item.is_fn() {
+            crate::encoders::report_trait_pledge_obligation_error(item.def_id);
         }
     }
 }

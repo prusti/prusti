@@ -28,3 +28,40 @@ struct Holder<'b> {
 fn through_struct<'a, 'b>(h: &'a mut Holder<'b>) {
     *h.r = 3;
 }
+
+// A shared borrow of a mutable reference whose referent is reborrowed: the
+// shared reference holds only the shallow snapshot of the mutable reference,
+// which does not need the referent's predicate.
+fn peek_ref(_x: &&mut i32) -> i32 {
+    0
+}
+
+fn shared_borrow_while_reborrowed(r: &mut i32) {
+    *r = 5;
+    let q = &*r;
+    let _ = peek_ref(&r);
+    assert!(*q == 5);
+}
+
+fn peek_slice(_x: &&mut [i32]) -> i32 {
+    0
+}
+
+#[requires(r.len() == 1)]
+fn shared_borrow_slice_while_reborrowed(r: &mut [i32]) {
+    let q = &*r;
+    let _ = peek_slice(&r);
+    assert!(q.len() == 1);
+}
+
+fn peek_vec(_v: &&mut Vec<i32>) -> usize {
+    0
+}
+
+#[requires(v.len() == 1)]
+fn shared_borrow_vec_while_reborrowed(v: &mut Vec<i32>) {
+    let first = &v[0];
+    let _ = peek_vec(&v);
+    let _ = *first;
+    assert!(v.len() == 1);
+}
