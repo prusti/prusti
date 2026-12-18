@@ -366,48 +366,34 @@ impl<'vir> WandEncOutput<'vir> {
     ) -> Option<vir::Wand<'vir>> {
         debug_assert!(!wand_data.lhs.is_empty());
         let generics = self.generics_subst(call_ctx, vcx, deps);
-        let pledge_expr = |pledge: &PledgeExpr<'vir>, pledge_args| match pledge_old_label {
-            Some(label) => {
-                vcx.with_local_subst(generics, || pledge.expr_at_label(pledge_args, label))
-            }
-            None => pledge.expr(pledge_args),
-        };
-        let rhs = wand_data
-            .rhs
-            .iter()
-            .filter_map(|g| {
-                self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
-                    pledge_args[i]
-                })
-            })
-            .collect::<Vec<_>>();
-        let lhs_preds = wand_data
-            .lhs
-            .iter()
-            .filter_map(|g| {
-                self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
-                    pledge_args[i]
-                })
-            })
-            .collect::<Vec<_>>();
-        let (pledges, pledge_args) = match &pledges {
+        let (pledges, pledges_args) = match &pledges {
             WandPledges::Own => (wand_data.pledges.as_slice(), pledge_args),
             WandPledges::Replaced(pledge) => {
-                let pledge_args = match (pledge, call_ctx) {
+                let pledges_args = match (pledge, call_ctx) {
                     (Some(_), Some(call_args)) => {
                         self.cast_to_callee_ctx(pledge_args, call_args, deps)
                     }
                     _ => pledge_args,
                 };
-                (pledge.as_slice(), pledge_args)
+                (pledge.as_slice(), pledges_args)
             }
         };
+        let pledge_expr = |pledge: &PledgeExpr<'vir>| match pledge_old_label {
+            Some(label) => {
+                vcx.with_local_subst(generics, || pledge.expr_at_label(pledges_args, label))
+            }
+            None => pledge.expr(pledges_args),
+        };
+        let rhs = wand_data.rhs.iter().filter_map(|g| {
+            self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
+                pledge_args[i]
+            })
+        });
         let rhs = rhs
-            .into_iter()
             .chain(
                 pledges
                     .iter()
-                    .map(|pledge| pledge_expr(&pledge.expiry_postcondition, pledge_args)),
+                    .map(|pledge| pledge_expr(&pledge.expiry_postcondition)),
             )
             .collect::<Vec<_>>();
         if rhs.is_empty() {
@@ -417,12 +403,17 @@ impl<'vir> WandEncOutput<'vir> {
             return None;
         }
         let rhs = vcx.mk_conj(&rhs);
-        let lhs = lhs_preds
-            .into_iter()
-            .chain(pledges.iter().filter_map(|pledge| {
-                let obligation = pledge.expiry_obligation.as_ref()?;
-                Some(pledge_expr(obligation, pledge_args))
-            }))
+        let lhs = wand_data.lhs.iter().filter_map(|g| {
+            self.encode_predicates_for_function_shape_node(vcx, deps, *g, call_ctx, |i| {
+                pledge_args[i]
+            })
+        });
+        let lhs = lhs
+            .chain(
+                pledges
+                    .iter()
+                    .filter_map(|pledge| pledge.expiry_obligation.as_ref().map(pledge_expr)),
+            )
             .collect::<Vec<_>>();
         let lhs = vcx.mk_conj(&lhs);
         Some(vcx.mk_wand(lhs, rhs))
