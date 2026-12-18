@@ -53,7 +53,7 @@ impl<'vir: 'a, 'a, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
         let loop_invariant_place_capabilities =
             cfpcs.loop_invariant_place_capabilities(loop_place_usages, ctxt);
 
-        for (place, capability) in loop_invariant_place_capabilities.iter() {
+        for (place, capability) in &loop_invariant_place_capabilities.places {
             if capability.is_write() {
                 continue; // No permissions are encoded for places with write capabilities currently
             }
@@ -101,7 +101,10 @@ impl<'vir: 'a, 'a, 'enc, E: TaskEncoder> ImpureEncVisitor<'vir, 'enc, E> {
             inv.push(wand);
         }
 
-        Ok((inv, loop_invariant_place_capabilities.into_iter().collect()))
+        Ok((
+            inv,
+            loop_invariant_place_capabilities.places.into_iter().collect(),
+        ))
     }
 
     pub(crate) fn encode_pcg_node<T: PcgLifetimeProjectionBaseLike<'vir>>(
