@@ -57,12 +57,13 @@ pub(crate) fn ty_impure<'vir>(
     deps: &mut TaskEncoderDependencies<'vir, TyImpureEnc>,
     builder: &mut PredicateBuilder<'vir>,
 ) -> Result<TyImpureMutRef<'vir>, EncodeFullError<'vir, TyImpureEnc>> {
+    let snap_type = builder.csnap_type();
+
     let metadata_decomp = data.0.metadata.decompose(task_key.0.params);
     deps.require_dep::<TyUseImpureEnc>(metadata_decomp)?;
     let inner_type = data.0.referent.decompose(task_key.0.params);
     let inner_type_impure = deps.require_dep::<TyUseImpureEnc>(inner_type)?;
 
-    let snap_type = builder.csnap_type();
     let metadata_type = deps
         .require_ref::<TyUsePureEnc>(metadata_decomp)?
         .snapshot

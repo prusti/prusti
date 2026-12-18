@@ -30,6 +30,8 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             return Ok(self.ty_use(result_ty)?.unreachable_to_snap());
         };
         let ret_version = res.versions[&result_local];
+        self.uses.read(result_local, ret_version.index);
+
         let ex = self.mk_local_ex(ret_version);
         let result_ty = self.body.local_decls[result_local].ty;
         let result_ty_use = self.ty_use(result_ty)?;
@@ -43,8 +45,6 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                 vec![self.body.source_info(ret_version.location).span],
             ));
         }
-        self.uses.read(result_local, ret_version.index);
-
         Ok(self.close_fragment(res, ex))
     }
 
