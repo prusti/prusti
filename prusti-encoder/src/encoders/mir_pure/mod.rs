@@ -227,22 +227,6 @@ impl Modes {
     }
 }
 
-/// The state that a specification encoded for a method's contract holds in.
-/// Its arguments are bound to their snapshots before the call and its result
-/// to its snapshot when the function returns (see `MirSpecEncMode::Impure`).
-/// A snapshot holds the values behind its mutable references in that state,
-/// not in the one the specification is about (see `Enc::stale_input`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SpecState {
-    /// A precondition, before the call; also a postcondition of a pure
-    /// function, which does not change its arguments.
-    Pre,
-    /// A postcondition, after the call.
-    Post,
-    /// A pledge, when the borrow of the result expires.
-    Expiry,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PureKind {
     /// The closure passed to a quantifier or to `spec_block`, encoded as part
@@ -267,11 +251,9 @@ pub enum PureKind {
     /// instantiated accordingly.
     Spec {
         context: DefId,
-        /// For a specification encoded for a method's contract (see
-        /// `Enc::impure_context` and `MirSpecEncMode::Impure`), the state it
-        /// holds in; `None` for one encoded in pure code (a pure function's
-        /// definition, or the axioms of a trait method).
-        impure: Option<SpecState>,
+        /// Whether the specification belongs to an impure function (see
+        /// `Enc::impure_context`).
+        impure: bool,
     },
     Pure,
     Constant(mir::Promoted),
@@ -284,9 +266,6 @@ struct BodySetup {
     /// The item whose generic parameters the body's types are expressed in.
     context_def_id: DefId,
     impure_context: bool,
-    /// The state that the body holds in, if it is a specification encoded
-    /// for a method's contract (see `PureKind::Spec`).
-    spec_state: Option<SpecState>,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
     /// Whether the body is a trigger (see `PureKind::Trigger`).
     trigger: bool,
@@ -334,15 +313,8 @@ impl PureKind {
             },
             impure_context: matches!(
                 self,
-                PureKind::Spec {
-                    impure: Some(_),
-                    ..
-                } | PureKind::SpecBlock(..)
+                PureKind::Spec { impure: true, .. } | PureKind::SpecBlock(..)
             ),
-            spec_state: match self {
-                PureKind::Spec { impure, .. } => impure,
-                _ => None,
-            },
             captures: matches!(self, PureKind::Closure { .. } | PureKind::Trigger { .. }).then(
                 || {
                     let closure_ty = body.local_decls[ty::CAPTURE_STRUCT_LOCAL].ty.peel_refs();
@@ -514,9 +486,6 @@ struct Enc<'vir: 'enc, 'enc> {
     /// block in one, whose heap holds the values behind `&mut` arguments: only
     /// there can a dereference of one read the value, through its predicate.
     impure_context: bool,
-    /// The state that the body holds in, if it is a specification encoded
-    /// for a method's contract (see `PureKind::Spec`).
-    spec_state: Option<SpecState>,
     /// For a spec closure, the modes its body reads each capture in (see
     /// [`MirPureEncOutput::captures`]); `None` for other bodies.
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
@@ -618,7 +587,6 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
         let BodySetup {
             context_def_id,
             impure_context,
-            spec_state,
             captures,
             trigger,
         } = setup;
@@ -638,7 +606,6 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             unreachable_functions: Vec::new(),
             modes: Modes::empty(),
             impure_context,
-            spec_state,
             captures,
             trigger,
         }
@@ -661,11 +628,12 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     /// The value that the body's inputs supply for `local` (see
     /// `ExprInput::inputs`).
     fn input(&mut self, local: mir::Local) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
-        Ok(self.vcx.mk_lazy_expr(
+        let input = self.vcx.mk_lazy_expr(
             vir::vir_format!(self.vcx, "input {local:?}"),
             self.get_ty_for_local(local)?,
             Box::new(move |_vcx, lctx: ExprInput<'vir>| lctx.inputs[&local].kind),
-        ))
+        );
+        self.input_in_context(local, input)
     }
 
     /// The value that the body's inputs supply for `local` inside `old`: a
@@ -673,7 +641,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     /// snapshot (see `pre_state_key`), any other body the value of `input`.
     fn old_input(&mut self, local: mir::Local) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
         let pre_state_key = crate::encoders::pure::spec::pre_state_key(local);
-        Ok(self.vcx.mk_lazy_expr(
+        let input = self.vcx.mk_lazy_expr(
             vir::vir_format!(self.vcx, "old input {local:?}"),
             self.get_ty_for_local(local)?,
             Box::new(move |_vcx, lctx: ExprInput<'vir>| {
@@ -682,7 +650,27 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
                     .unwrap_or(&lctx.inputs[&local])
                     .kind
             }),
-        ))
+        );
+        self.input_in_context(local, input)
+    }
+
+    /// In impure context, a deep snap could allow for the read of a stale value if we do not just dereference
+    /// a mutref (which would trigger a read from the heap). Therefore, this function converts the snapshot to
+    /// a shallow one if we are in impure context. Every use of the value will therefore trigger a read from
+    /// the heap where needed or reports an unsupported error if it tries to directly read the value, saving us
+    /// many special casing (e.g., when copying the contents of the mutref in specs) and even allows us to be
+    /// more complete. This also saves us having to keep track of stale values (postconditions and pledges talking about later state).
+    fn input_in_context(
+        &mut self,
+        local: mir::Local,
+        input: ExprRet<'vir>,
+    ) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
+        if !self.impure_context {
+            return Ok(input);
+        }
+        Ok(self
+            .ty_use(self.body.local_decls[local].ty)?
+            .shallow_snap_of(input))
     }
 }
 

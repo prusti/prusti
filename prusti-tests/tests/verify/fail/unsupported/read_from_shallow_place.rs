@@ -18,7 +18,6 @@ fn deref_elem(t: (&mut i32, i32)) -> i32 {
 
 trait Tr {
     #[ensures({ let r = s.0; result == old(*r) })] //~ ERROR: dereference of the mutable reference `&mut i32` in pure code, whose snapshot does not hold the value behind it
-    //~^ ERROR: read from an argument in a postcondition outside of `old`
     fn get<'a>(&self, s: (&'a mut i32, i32)) -> i32;
 }
 
@@ -33,6 +32,19 @@ fn impure_wrong(t: (&mut i32, i32)) {
     *t.0 = 5;
     let v = get(t.0);
     prusti_assert!(v == 4); //~ ERROR: the asserted expression might not hold
+}
+
+// So do the specifications of an impure function.
+#[requires(*t.0 == 0)]
+#[ensures({ let r = t.0; *r == 5 })]
+fn set_elem(t: (&mut i32, i32)) {
+    *t.0 = 5;
+}
+
+#[requires(*t.0 == 0)]
+#[ensures({ let r = t.0; *r == 0 })] //~ ERROR: postcondition might not hold
+fn set_elem_wrong(t: (&mut i32, i32)) {
+    *t.0 = 5;
 }
 
 fn client<X: Tr>(t: &X, x: &mut i32) {
