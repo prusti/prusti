@@ -7,21 +7,20 @@ impl<E, T> Result<T, E> {
     fn ok(self) -> Option<T>; //~ ERROR: Invalid external specification
 }
 
-// The spec would apply to `Option<T>::is_some` for every `T`, not only for
+// The spec would apply to `Option<T>::as_slice` for every `T`, not only for
 // vectors.
 #[extern_spec]
 impl<T> Option<Vec<T>> {
     #[pure]
     #[trusted]
-    fn is_some(&self) -> bool; //~ ERROR: Invalid external specification
+    fn as_slice(&self) -> &[Vec<T>]; //~ ERROR: Invalid external specification
 }
 
 // The same for a type without parameters.
 #[extern_spec]
 impl Option<i32> {
-    #[pure]
     #[trusted]
-    fn is_none(&self) -> bool; //~ ERROR: Invalid external specification
+    fn iter(&self) -> std::option::Iter<'_, i32>; //~ ERROR: Invalid external specification
 }
 
 // One parameter for both of the target's.
