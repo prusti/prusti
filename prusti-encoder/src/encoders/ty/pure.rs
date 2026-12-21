@@ -217,10 +217,9 @@ pub struct TyPureStructData<'vir> {
 
 #[derive(Debug, Clone, Copy)]
 pub struct TyPureFieldData<'vir> {
+    /// Reads the field type's shallow snapshot, which the snapshot holds.
     pub(super) read: AdtDestructor<'vir, vir::CSnap, vir::Snap>,
-    /// The field type's shallow snapshot, which the snapshot holds, and the
-    /// conversion into it (see `TyPureRef::to_shallow`).
-    pub(super) shallow_ty: vir::TypeSnap<'vir>,
+    /// The conversion into the shallow snapshot (see `TyPureRef::to_shallow`).
     pub(super) to_shallow: Option<FunctionIdn<'vir, vir::CSnap, vir::CSnap>>,
     pub(super) ref_to_field_ref: TyPureFieldRef<'vir>,
 }

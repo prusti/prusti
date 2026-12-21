@@ -751,7 +751,7 @@ impl<'vir> TyUsePureStruct<'vir> {
             *snap = field.caster.cast_to_callee_ctx(*snap);
         }
         for (snap, field) in snaps.iter_mut().zip(&self.fields) {
-            let field_to_shallow = field.pure.to_shallow.map(|f| (f, field.pure.shallow_ty));
+            let field_to_shallow = field.pure.to_shallow.map(|f| (f, field.pure.read.ty));
             *snap = to_shallow(field_to_shallow, *snap);
         }
         self.pure.field_snaps_to_snap.call()(&snaps)

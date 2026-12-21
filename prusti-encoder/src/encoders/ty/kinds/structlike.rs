@@ -85,7 +85,6 @@ pub(super) fn ty_pure_variant<'vir>(
             };
             TyPureFieldData {
                 read: read.downcast_ty(),
-                shallow_ty: field_refs[idx].shallow_snapshot,
                 to_shallow: field_refs[idx].to_shallow,
                 ref_to_field_ref,
             }
