@@ -630,6 +630,11 @@ impl<'vir> LaterSnap<'vir> {
 /// only constrained to agree with its earlier value outside the values behind
 /// mutable references, which is all that is known about it, so a
 /// specification constraining it cannot contradict anything.
+///
+/// The axioms cannot reject a specification that reads a place still borrowed
+/// by the result, e.g. a postcondition reading an argument the result borrows.
+/// Such a specification then only constrains the unknown value, which keeps it
+/// sound, but tells the caller nothing.
 pub(crate) fn with_unknowns<'vir, Curr: 'vir, Next: 'vir>(
     vcx: &'vir vir::VirCtxt<'vir>,
     values: &[(LaterValue<'vir, Curr, Next>, vir::LocalDeclSnap<'vir>)],
