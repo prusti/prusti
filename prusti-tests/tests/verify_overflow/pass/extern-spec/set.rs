@@ -13,16 +13,6 @@ use std::{
 #[extern_spec]
 impl<T> Option<T> {
     #[trusted]
-    #[pure]
-    #[ensures(matches!(*self, Some(_)) == result)]
-    pub fn is_some(&self) -> bool;
-
-    #[trusted]
-    #[pure]
-    #[ensures(result != self.is_some())]
-    pub fn is_none(&self) -> bool;
-
-    #[trusted]
     #[requires(self.is_some())]
     pub fn unwrap(self) -> T;
 }

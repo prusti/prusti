@@ -1,13 +1,13 @@
 use prusti_contracts::*;
 use std::ops::Neg;
 
-// The spec would apply to `Option<T>::is_some` for every `T`, not only
+// The spec would apply to `Option<T>::as_slice` for every `T`, not only
 // `T: Copy`. The bound is reported once, not for each method.
 #[extern_spec]
 impl<T: Copy> core::option::Option<T> { //~ ERROR: Invalid external specification
     #[pure]
     #[trusted]
-    fn is_some(&self) -> bool;
+    fn as_slice(&self) -> &[T];
 
     #[trusted]
     fn as_ref(&self) -> Option<&T>;
@@ -16,9 +16,8 @@ impl<T: Copy> core::option::Option<T> { //~ ERROR: Invalid external specificatio
 // The same for a bound on the method.
 #[extern_spec]
 impl<T> core::option::Option<T> {
-    #[pure]
     #[trusted]
-    fn is_none(&self) -> bool //~ ERROR: Invalid external specification
+    fn iter(&self) -> std::option::Iter<'_, T> //~ ERROR: Invalid external specification
     where
         T: Copy;
 }
