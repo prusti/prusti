@@ -71,12 +71,12 @@ type Captures<'vir> = &'vir IndexSlice<abi::FieldIdx, FxHashMap<Modes, EncodedPl
 /// What an encoded body is instantiated with (see
 /// `MirPureEncOutput::reify_at`).
 #[derive(Clone, Copy)]
-struct ExprInput<'vir> {
+pub(crate) struct ExprInput<'vir> {
     /// The body being instantiated; the encoded body checks that it is its
     /// own.
     def_id: DefId,
     /// The values of the body's inputs.
-    inputs: Inputs<'vir>,
+    pub(crate) inputs: Inputs<'vir>,
     /// The state `old` refers to.
     old: vir::OldLabel<'vir>,
     /// For a spec closure, the values of its captures, which are expressions
@@ -157,6 +157,22 @@ pub struct MirPureEncOutput<'vir> {
 }
 
 impl<'vir> MirPureEncOutput<'vir> {
+    /// An expression over the inputs `inputs` that is not the encoding of a
+    /// body, standing for the body `def_id` (e.g. the abstract pledge of a
+    /// trait function, see `trait_fn::stub_pledge`).
+    pub(crate) fn from_expr(
+        def_id: DefId,
+        inputs: Vec<mir::Local>,
+        expr: vir::ExprGenSnap<'vir, ExprInput<'vir>, vir::ExprKind<'vir>>,
+    ) -> Self {
+        Self {
+            inputs,
+            def_id,
+            expr,
+            captures: IndexVec::new(),
+        }
+    }
+
     /// The encoded body for the given values of its inputs, with `old`
     /// referring to the pre-state of the method.
     pub fn reify(&self, inputs: Inputs<'vir>) -> vir::ExprSnap<'vir> {
@@ -341,6 +357,8 @@ impl TaskEncoder for MirPureEnc {
 
     type OutputFullDependency<'vir> = MirPureEncOutput<'vir>;
 
+    type OutputFullLocal<'vir> = Vec<vir::Function<'vir>>;
+
     type EncodingError = MirPureEncError;
 
     fn task_to_key<'vir>(task: &Self::TaskDescription<'vir>) -> Self::TaskKey<'vir> {
@@ -361,7 +379,7 @@ impl TaskEncoder for MirPureEnc {
         } = *task_key;
 
         tracing::debug!("encoding {def_id:?}");
-        let (inputs, expr, captures) = vir::with_vcx(move |vcx| {
+        let (inputs, expr, captures, unreachable_functions) = vir::with_vcx(move |vcx| {
             let body = kind.body(vcx, def_id, gargs);
 
             // Encode under the body's span: expression nodes pick up the
@@ -422,7 +440,7 @@ impl TaskEncoder for MirPureEnc {
                 )
             });
             add_debug_note!(expr.debug_info, "Inner expr: {}", expr_inner.debug_info);
-            Ok((inputs, expr, captures))
+            Ok((inputs, expr, captures, enc.unreachable_functions))
         })?;
         tracing::debug!("finished {def_id:?}");
 
@@ -432,7 +450,13 @@ impl TaskEncoder for MirPureEnc {
             expr,
             captures,
         };
-        Ok(((), output))
+        Ok((unreachable_functions, output))
+    }
+
+    fn emit_outputs<'vir>(program: &mut task_encoder::Program<'vir>) {
+        for function in Self::all_outputs_local(program).into_iter().flatten() {
+            program.add_function(function);
+        }
     }
 }
 
@@ -453,6 +477,7 @@ struct Enc<'vir: 'enc, 'enc> {
     uses: Uses,
     /// The index of the next merge, which makes its variable's name unique.
     phi_ctr: usize,
+    unreachable_functions: Vec<vir::Function<'vir>>,
     /// The modes the walk is in: the mode markers it passes enter and leave
     /// them. A mode's markers enclose a whole expression, so every branch of
     /// a conditional ends in the modes it starts in.
@@ -578,6 +603,7 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
             version_ctr: IndexVec::from_elem_n(0, body.local_decls.len()),
             uses: Default::default(),
             phi_ctr: 0,
+            unreachable_functions: Vec::new(),
             modes: Modes::empty(),
             impure_context,
             captures,
@@ -602,11 +628,49 @@ impl<'vir: 'enc, 'enc> Enc<'vir, 'enc> {
     /// The value that the body's inputs supply for `local` (see
     /// `ExprInput::inputs`).
     fn input(&mut self, local: mir::Local) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
-        Ok(self.vcx.mk_lazy_expr(
+        let input = self.vcx.mk_lazy_expr(
             vir::vir_format!(self.vcx, "input {local:?}"),
             self.get_ty_for_local(local)?,
             Box::new(move |_vcx, lctx: ExprInput<'vir>| lctx.inputs[&local].kind),
-        ))
+        );
+        self.input_in_context(local, input)
+    }
+
+    /// The value that the body's inputs supply for `local` inside `old`: a
+    /// specification over two states reads the argument's pre-state
+    /// snapshot (see `pre_state_key`), any other body the value of `input`.
+    fn old_input(&mut self, local: mir::Local) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
+        let pre_state_key = crate::encoders::pure::spec::pre_state_key(local);
+        let input = self.vcx.mk_lazy_expr(
+            vir::vir_format!(self.vcx, "old input {local:?}"),
+            self.get_ty_for_local(local)?,
+            Box::new(move |_vcx, lctx: ExprInput<'vir>| {
+                lctx.inputs
+                    .get(&pre_state_key)
+                    .unwrap_or(&lctx.inputs[&local])
+                    .kind
+            }),
+        );
+        self.input_in_context(local, input)
+    }
+
+    /// In impure context, a deep snap could allow for the read of a stale value if we do not just dereference
+    /// a mutref (which would trigger a read from the heap). Therefore, this function converts the snapshot to
+    /// a shallow one if we are in impure context. Every use of the value will therefore trigger a read from
+    /// the heap where needed or reports an unsupported error if it tries to directly read the value, saving us
+    /// many special casing (e.g., when copying the contents of the mutref in specs) and even allows us to be
+    /// more complete. This also saves us having to keep track of stale values (postconditions and pledges talking about later state).
+    fn input_in_context(
+        &mut self,
+        local: mir::Local,
+        input: ExprRet<'vir>,
+    ) -> EncodeResult<'vir, ExprRet<'vir>, MirPureEnc> {
+        if !self.impure_context {
+            return Ok(input);
+        }
+        Ok(self
+            .ty_use(self.body.local_decls[local].ty)?
+            .shallow_snap_of(input))
     }
 }
 

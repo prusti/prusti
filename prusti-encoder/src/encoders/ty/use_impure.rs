@@ -73,6 +73,38 @@ pub struct TyUseImpureMutRef<'vir> {
     ref_to_snap: vir::FunctionIdn<'vir, (vir::Ref, vir::ManyTyVal, vir::ManyCSnap), vir::Snap>,
 }
 
+/// Reads the value behind a mutable reference from the heap, given its
+/// address, as a deep snapshot of the referent type in the reference's context.
+#[derive(Debug, Clone, Copy)]
+pub struct MutRefReferentRead<'vir> {
+    caster: GArgCaster<'vir, crate::encoders::Pure>,
+    referent_ty: TyUseImpure<'vir>,
+}
+
+impl<'vir> MutRefReferentRead<'vir> {
+    /// For the mutable reference type `mutref`.
+    pub fn new<E: TaskEncoder>(
+        deps: &mut TaskEncoderDependencies<'vir, E>,
+        mutref: RustTyDecomposition<'vir>,
+    ) -> Result<Self, EncodeFullError<'vir, E>> {
+        let referent = mutref.ty.expect_mutref().referent;
+        let normalized = referent.decompose_compare_normalize(mutref.ty.params, mutref.args);
+        let context = referent.decompose_context(mutref.ty.params, mutref.args);
+        Ok(Self {
+            caster: deps.require_dep::<GArgsCastEnc<crate::encoders::Pure>>(normalized)?,
+            referent_ty: deps.require_dep::<TyUseImpureEnc>(context)?,
+        })
+    }
+
+    pub fn read<Curr, Next>(
+        &self,
+        addr: vir::ExprGenRef<'vir, Curr, Next>,
+    ) -> vir::ExprGenSnap<'vir, Curr, Next> {
+        self.caster
+            .cast_to_caller_ctx(self.referent_ty.ref_to_deep_snap(addr))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TyUseImpureRaw<'vir> {
     #[allow(dead_code)]
@@ -382,6 +414,8 @@ impl<'vir> TyUseImpureData<'vir> {
         self_ref: vir::ExprRef<'vir>,
         self_new_snap: vir::ExprSnap<'vir>,
     ) -> vir::Stmt<'vir> {
+        // Assign takes the shallow snapshot.
+        let self_new_snap = super::use_pure::to_shallow(self.impure.to_shallow, self_new_snap);
         vcx.alloc(vir::StmtData::new(vcx.alloc((self.impure.method_assign)(
             self_ref,
             self.args.get_ty(),
@@ -412,6 +446,8 @@ impl<'vir> TyUseImpureData<'vir> {
     }
 
     /// Calls the predicate (heap) dependent snapshot construction function.
+    /// For a type with a deep snapshot (see `RustTyData::has_deep_snapshot`),
+    /// this is the shallow one.
     pub fn ref_to_snap<Curr, Next>(
         &self,
         self_ref: vir::ExprGenRef<'vir, Curr, Next>,
@@ -419,8 +455,23 @@ impl<'vir> TyUseImpureData<'vir> {
         self.impure.ref_to_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
     }
 
+    /// The type of the deep snapshot (see `ref_to_deep_snap`).
     pub fn snapshot(&self) -> vir::TypeSnap<'vir> {
+        self.impure.ref_to_deep_snap.result()
+    }
+
+    pub fn shallow_snapshot(&self) -> vir::TypeSnap<'vir> {
         self.impure.ref_to_snap.result()
+    }
+
+    /// Calls the predicate (heap) dependent deep snapshot construction
+    /// function, which also needs the permissions to the values behind the
+    /// mutable references; `ref_to_snap` for a type without a deep snapshot.
+    pub fn ref_to_deep_snap<Curr, Next>(
+        &self,
+        self_ref: vir::ExprGenRef<'vir, Curr, Next>,
+    ) -> vir::ExprGenSnap<'vir, Curr, Next> {
+        self.impure.ref_to_deep_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
     }
 }
 
@@ -730,22 +781,8 @@ impl<'vir> TyUseImpureMutRef<'vir> {
     ) -> vir::ExprRef<'vir> {
         let snap = self.ref_to_snap.call()(self_ref, self.args.get_ty(), self.args.get_const())
             .downcast_ty();
-        let deref = self.impure.pure.deref_access.call()(snap);
+        let deref = self.impure.pure.shallow_deref_access.call()(snap);
         vir::with_vcx(|vcx| vcx.maybe_apply_label(deref, label))
-    }
-
-    pub fn prim_to_snap_assign(
-        &self,
-        self_ref: vir::ExprRef<'vir>,
-        metadata: vir::ExprSnap<'vir>,
-    ) -> vir::ExprCSnap<'vir> {
-        let metadata = self.metadata_caster.cast_to_callee_ctx(metadata);
-        (self.impure.arbitrary_value)(
-            self_ref,
-            metadata.downcast_ty(),
-            self.args.get_ty(),
-            self.args.get_const(),
-        )
     }
 
     fn fold(

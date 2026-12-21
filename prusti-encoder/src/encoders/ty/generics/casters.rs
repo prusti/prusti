@@ -14,6 +14,14 @@ use super::{GenericParamsEnc, ParamTypEnc};
 pub(super) struct GArgCasters<'vir, P: PurityCasters> {
     pub(super) make_generic: P::MakeGeneric<'vir>,
     pub(super) make_concrete: P::MakeConcrete<'vir>,
+    /// A generic snapshot holds the shallow snapshot of the concrete type
+    /// (as `p_Param` does), so a deep snapshot is converted (see
+    /// `TyPureRef::to_shallow`) before `make_generic`; with the type of the
+    /// shallow snapshot. Only in the pure case.
+    pub(super) to_shallow: Option<(
+        FunctionIdn<'vir, vir::CSnap, vir::CSnap>,
+        vir::TypeSnap<'vir>,
+    )>,
 }
 
 /// Takes as input the most generic version (c.f. [`MostGenericTy`]) of a Rust
@@ -77,7 +85,7 @@ impl TaskEncoder for CastersEnc<Pure> {
             use vir::CastType;
             let domain_ref = deps.require_ref::<TyPureEnc>(concrete)?;
             let generic_snap = vir::TYPE_PSNAP;
-            let self_ty = domain_ref.snapshot.downcast_ty();
+            let self_ty = domain_ref.shallow_snapshot.downcast_ty();
             let base_name = concrete.name();
             let ty_constructor = deps.require_ref::<TyConstructorEnc>(concrete)?;
             let generics = deps.require_dep::<GenericParamsEnc>(concrete.params)?;
@@ -99,6 +107,9 @@ impl TaskEncoder for CastersEnc<Pure> {
                 GArgCasters {
                     make_generic: make_generic_ident,
                     make_concrete: make_concrete_destr,
+                    to_shallow: domain_ref
+                        .to_shallow
+                        .map(|to_shallow| (to_shallow, domain_ref.shallow_snapshot)),
                 },
             )?;
 
@@ -343,6 +354,7 @@ impl TaskEncoder for CastersEnc<Impure> {
                 GArgCasters {
                     make_generic: make_generic_ident,
                     make_concrete: make_concrete_ident,
+                    to_shallow: None,
                 },
             )?;
             let make_generic_pure = deps

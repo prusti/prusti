@@ -1,4 +1,3 @@
-//@ known-failure
 //@ aux-build: assoc_type_aux.rs
 use assoc_type_aux::{Incrementable, Number};
 use prusti_contracts::*;

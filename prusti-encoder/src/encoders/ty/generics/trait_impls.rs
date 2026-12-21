@@ -1,3 +1,4 @@
+use pcg::borrow_pcg::FunctionData;
 use prusti_interface::PrustiError;
 use prusti_rustc_interface::{
     data_structures::fx::{FxHashSet, FxIndexMap},
@@ -9,15 +10,15 @@ use task_encoder::{EncodeFullError, EncodeFullResult, TaskEncoder, TaskEncoderDe
 use vir::{CastType, Domain, Method, MethodIdn, ViperIdent, vir_format_identifier};
 
 use crate::encoders::{
-    ConstEnc, FunctionCallEnc, MirLocalDefEnc, MirLocalDefEncTask, MirSpecEnc, Pure,
+    ConstEnc, FunctionCallEnc, MirLocalDefEnc, MirLocalDefEncTask, MirSpecEnc, WandEnc,
+    WandEncTask,
     r#const::ConstEncTask,
     mir_fn::{CallTaskDescription, RustSignature},
     pure::spec::MirSpecEncMode,
     ty::{
         RustTy, RustTyDecomposition,
         generics::{
-            GArgs, GArgsCastEnc, GArgsTyEnc, GParams, GenericParamsEnc, r#trait::TraitEnc,
-            trait_fn::TraitFnEnc,
+            GArgs, GArgsTyEnc, GParams, GenericParamsEnc, r#trait::TraitEnc, trait_fn::TraitFnEnc,
         },
         lifted::TyConstructorEnc,
     },
@@ -113,7 +114,22 @@ impl TaskEncoder for TraitImplEnc {
                         impure_arg_preds.push(local_defs[arg_idx].impure_pred);
                     }
                 }
-                // TODO: wands
+                // What the arguments and the result point to, as in the
+                // method's contract: the deep snapshots in the specs read it.
+                // No borrow expires in the checks, so no wand is needed. If the
+                // wands cannot be encoded, the method's own encoding
+                // (`MethodEnc`) reports it, so the checks skip the item.
+                let wands = match deps.require_dep::<WandEnc>(WandEncTask {
+                    data: FunctionData::new(impl_item_def_id),
+                }) {
+                    Ok(wands) => wands,
+                    Err(err @ EncodeFullError::AlreadyEncoded) => return Err(err),
+                    Err(_) => continue,
+                };
+                let indirect_pres = wands
+                    .indirect_pres(vcx, &local_defs, deps)
+                    .collect::<Vec<_>>();
+                impure_arg_preds.extend(indirect_pres.iter().copied());
 
                 let mut pre_weaken_pres = impure_arg_preds.clone();
                 pre_weaken_pres.extend(trait_item_spec.pre_exprs());
@@ -122,14 +138,25 @@ impl TaskEncoder for TraitImplEnc {
                 // behavioral-subtyping error's hint at them.
                 let trait_pre_spans: Vec<_> =
                     trait_item_spec.pres.iter().map(|(_, s)| *s).collect();
-                // If the trait method's preconditions were skipped, the impl's
-                // are not checked against them. The trait axioms then leave
-                // the trait's preconditions out too, so calls through the
-                // trait rely only on the impl's preconditions. This assumes
-                // that a trait precondition that cannot be encoded here (in
-                // impure mode) cannot be encoded for the trait axioms (in a
-                // pure mode) either, as the pure modes support less.
-                let impl_pres_to_check = if trait_item_spec.skipped {
+                // If the trait axioms leave the trait method's preconditions
+                // out because they were skipped (see `TraitFnEnc`), calls
+                // through the trait rely only on the impl's preconditions, so
+                // those are not checked. Otherwise they are, against the
+                // trait's preconditions as encoded here; if only these were
+                // skipped (e.g. as a postcondition reads what only the pure
+                // modes can), the check assumes none of them.
+                let trait_pres_skipped = trait_item_spec.skipped
+                    && deps
+                        .require_dep_spanned::<MirSpecEnc>(
+                            (
+                                trait_item_def_id,
+                                trait_item_def_id,
+                                MirSpecEncMode::PureWithoutResult,
+                            ),
+                            impl_span,
+                        )?
+                        .skipped;
+                let impl_pres_to_check = if trait_pres_skipped {
                     &[][..]
                 } else {
                     &impl_item_spec.pres[..]
@@ -178,12 +205,30 @@ impl TaskEncoder for TraitImplEnc {
                 let mut post_strengthen_pres = impure_arg_preds;
                 post_strengthen_pres.extend(trait_item_spec.pre_exprs());
 
-                // exceptionally, we also put the allocated result in the precondition
-                post_strengthen_pres.push(local_defs[mir::RETURN_PLACE].impure_pred);
-
-                // here we inhale the impl postconditions, since they
-                // can contain "old" variables
+                // The check runs like a call: the method's entry is the
+                // pre-state (which `old` refers to), then the state after the
+                // call is reached by giving up what the arguments point to and
+                // getting it back with new values, along with the result (an
+                // impure impl may change them). Then the impl's postconditions
+                // are inhaled and the trait's exhaled.
                 let mut stmts = bounds;
+                let post_state_preds = if impl_item_is_pure {
+                    wands
+                        .indirect_output_posts(vcx, &local_defs, deps)
+                        .collect::<Vec<_>>()
+                } else {
+                    // One exhale, since a nested predicate's argument reads
+                    // the snapshot of the predicate it is nested in, which
+                    // an exhale of that one alone would give up first.
+                    stmts.push(vcx.mk_exhale_stmt(vcx.mk_conj(&indirect_pres)));
+                    wands.indirect_posts(vcx, &local_defs, deps).collect()
+                };
+                stmts.push(vcx.mk_inhale_stmt(local_defs[mir::RETURN_PLACE].impure_pred));
+                stmts.extend(
+                    post_state_preds
+                        .into_iter()
+                        .map(|pred| vcx.mk_inhale_stmt(pred)),
+                );
                 for post in impl_item_spec.post_exprs() {
                     stmts.push(vcx.mk_inhale_stmt(post));
                 }
@@ -918,7 +963,6 @@ impl TaskEncoder for TraitImplItemEnc {
             // `impl_item_context` rather than the trait item's context because
             // the parameter indices must match the `impl_item_context` used in
             // `GArgs::new` below.
-            let trait_item_context = GParams::from(trait_item_def_id);
             let args = impl_item_context
                 .rust_params()
                 .rebase_onto(tcx, impl_did, trait_ref.args);
@@ -982,7 +1026,7 @@ impl TaskEncoder for TraitImplItemEnc {
                         )?,
                     ));
                 }
-                ty::AssocKind::Fn { .. } => {
+                ty::AssocKind::Fn { .. } => 'fn_item: {
                     let assoc_fn = deps.require_ref::<TraitFnEnc>(trait_item_def_id)?;
                     let local_defs =
                         deps.require_dep::<MirLocalDefEnc>(MirLocalDefEncTask::Local {
@@ -990,6 +1034,7 @@ impl TaskEncoder for TraitImplItemEnc {
                             all_locals: false,
                         })?;
                     let func_args = local_defs.local_decl_args().collect::<Vec<_>>();
+                    let func_args_later = local_defs.local_decl_args_later().collect::<Vec<_>>();
                     let func_ret = local_defs.local_decl_ret();
 
                     let impl_item_is_pure = crate::encoders::is_function_pure(
@@ -997,6 +1042,9 @@ impl TaskEncoder for TraitImplItemEnc {
                         GArgs::new(impl_item_context, impl_item_context.rust_params()),
                     );
 
+                    let signature = RustSignature::new(trait_item_def_id);
+
+                    let (casters, ret_caster) = signature.casters(impl_item_args, deps)?;
                     let impl_item_spec = deps.require_dep_spanned::<MirSpecEnc>(
                         (
                             impl_item_def_id,
@@ -1005,24 +1053,64 @@ impl TaskEncoder for TraitImplItemEnc {
                         ),
                         impl_span,
                     )?;
+                    // A call through the trait gives only the shallow snapshot
+                    // of an argument or result that is a mutable reference
+                    // but of a type parameter's type in the trait (e.g.
+                    // `Self`). The axioms are then over the shallow
+                    // snapshots, which the impl's specifications and the
+                    // result of a pure impl cannot be stated over, so such an
+                    // impl gets no axioms: calls through the trait assume
+                    // nothing about it.
+                    if casters
+                        .iter()
+                        .chain([&ret_caster])
+                        .any(|c| c.shallow_ty().is_some())
+                        && (impl_item_is_pure
+                            || impl_item_spec.skipped
+                            || !impl_item_spec.pres.is_empty()
+                            || !impl_item_spec.posts.is_empty()
+                            || !impl_item_spec.pledges.is_empty())
+                    {
+                        vcx.emit_early_error(PrustiError::unsupported(
+                            format!(
+                                "a call through the trait to this implementation of `{}`, \
+                                 whose arguments or result are mutable references but of a \
+                                 type parameter's type in the trait (e.g. `Self`): the call \
+                                 does not supply the values behind them",
+                                tcx.def_path_str(trait_item_def_id)
+                            ),
+                            impl_span.into(),
+                        ));
+                        break 'fn_item;
+                    }
+                    let shallow_var = |decl: vir::LocalDeclSnap<'vir>, shallow_ty: Option<_>| {
+                        shallow_ty.map_or(decl, |ty| vcx.mk_local_decl(decl.name, ty))
+                    };
+                    let shallow_vars = |decls: Vec<vir::LocalDeclSnap<'vir>>| {
+                        decls
+                            .into_iter()
+                            .zip(&casters)
+                            .map(|(decl, caster)| shallow_var(decl, caster.shallow_ty()))
+                            .collect::<Vec<_>>()
+                    };
+                    let func_args = shallow_vars(func_args);
+                    let func_args_later = shallow_vars(func_args_later);
+                    let func_ret = shallow_var(func_ret, ret_caster.shallow_ty());
+
                     let pres = vcx.mk_conj(&impl_item_spec.pre_exprs().collect::<Vec<_>>());
 
-                    let signature = RustSignature::new(trait_item_def_id);
-
-                    // TODO: clean up: this kind of casting also happens in
-                    //   `FunctionCallEncOutput::call_pure`.
-                    let casted_args = func_args
-                        .iter()
-                        .zip(signature.inputs)
-                        .map(|(arg, ty)| {
-                            let normalized =
-                                ty.decompose_compare_normalize(trait_item_context, impl_item_args);
-                            let caster =
-                                deps.require_dep::<GArgsCastEnc<Pure>>(normalized).unwrap();
-                            caster.cast_to_callee_ctx(vcx.mk_local_ex(arg))
-                        })
-                        .collect::<Vec<_>>();
+                    let cast_args = |args: &[vir::LocalDeclSnap<'vir>]| {
+                        args.iter()
+                            .zip(&casters)
+                            .map(|(arg, caster)| caster.cast_to_callee_ctx(vcx.mk_local_ex(arg)))
+                            .collect::<Vec<_>>()
+                    };
+                    let casted_args = cast_args(&func_args);
                     let casted_args_slice = vcx.alloc_slice(&casted_args);
+                    // The arguments before the call, then after it (or after
+                    // the expiry of a borrow of the result, for the pledges).
+                    let two_state_casted_args =
+                        vcx.alloc_slice(&[casted_args, cast_args(&func_args_later)].concat());
                     let pre_func_call =
                         assoc_fn.pre_func.call()(casted_args_slice, trait_tys, trait_consts);
                     let arg_decls = func_args
@@ -1065,21 +1153,16 @@ impl TaskEncoder for TraitImplItemEnc {
                         });
                     }
                     let posts = vcx.mk_conj(&posts);
+                    let casted_ret = ret_caster.cast_to_callee_ctx(vcx.mk_local_ex(func_ret));
                     let post_func_call = assoc_fn.post_func.call()(
-                        {
-                            let normalized = signature
-                                .output
-                                .decompose_compare_normalize(trait_item_context, impl_item_args);
-                            let caster =
-                                deps.require_dep::<GArgsCastEnc<Pure>>(normalized).unwrap();
-                            caster.cast_to_callee_ctx(vcx.mk_local_ex(func_ret))
-                        },
-                        casted_args_slice,
+                        casted_ret,
+                        two_state_casted_args,
                         trait_tys,
                         trait_consts,
                     );
                     let ret_and_arg_decls = std::iter::once(func_ret.upcast_ty())
                         .chain(arg_decls)
+                        .chain(func_args_later.iter().map(|arg| arg.upcast_ty()))
                         .collect::<Vec<_>>();
                     axioms.push(vcx.mk_domain_axiom(
                         vir_format_identifier!(vcx, "{impl_name}_fn_post_{item_name}"),
@@ -1093,6 +1176,33 @@ impl TaskEncoder for TraitImplItemEnc {
                             guard_inherited(vir::expr! { (post_func_call) ==> (posts) }),
                         )?,
                     ));
+
+                    // The pledges, for a call through the trait (see
+                    // `trait_fn::stub_pledge`).
+                    if let Some(pledges) = impl_item_spec.pledges_without_obligation(
+                        func_ret,
+                        &func_args,
+                        &func_args_later,
+                    ) {
+                        let pledge_func_call = assoc_fn.pledge_func.call()(
+                            casted_ret,
+                            two_state_casted_args,
+                            trait_tys,
+                            trait_consts,
+                        );
+                        axioms.push(vcx.mk_domain_axiom(
+                            vir_format_identifier!(vcx, "{impl_name}_fn_pledge_{item_name}"),
+                            TraitImplEnc::guarded_forall(
+                                vcx,
+                                deps,
+                                impl_did,
+                                impl_item_def_id,
+                                &ret_and_arg_decls,
+                                pledge_func_call.upcast_ty(),
+                                guard_inherited(vir::expr! { (pledge_func_call) ==> (pledges) }),
+                            )?,
+                        ));
+                    }
                 }
                 ty::AssocKind::Const { .. } => (),
             }
@@ -1165,9 +1275,12 @@ impl TaskEncoder for TraitImplDefaultFnEnc {
                     .resolve_trait_calls(false),
             )?;
             let default_body_app = default_body.call_pure(func_arg_exprs.clone());
+            // A pure function cannot change its arguments.
+            let two_state_arg_exprs =
+                vcx.alloc_slice(&[func_arg_exprs.as_slice(), &func_arg_exprs].concat());
             let post_func_call = post_func.call()(
                 vcx.mk_local_ex(func_ret),
-                vcx.alloc_slice(&func_arg_exprs),
+                two_state_arg_exprs,
                 item_generics.ty_exprs(),
                 item_generics.const_exprs(),
             );
@@ -1195,7 +1308,7 @@ impl TaskEncoder for TraitImplDefaultFnEnc {
                 .collect::<Vec<_>>();
             let trigger = post_func.call()(
                 vcx.mk_local_ex(func_ret),
-                vcx.alloc_slice(&func_arg_exprs),
+                two_state_arg_exprs,
                 vcx.alloc_slice(&trigger_tys),
                 vcx.alloc_slice(&trigger_consts),
             );
