@@ -164,37 +164,6 @@ pub fn report_pledge_refinement_error(def_id: DefId, pledges: &SpecificationItem
     });
 }
 
-/// Emit an "unsupported" error for each pledge with an expiry obligation
-/// (`assert_on_expiry`) that `def_id`, a method of a trait or of a trait impl,
-/// declares itself. Every call of a trait method goes through the trait, which
-/// does not establish the obligation, so its pledges with one are left out
-/// (see `MirSpecEncOutput::pledges_without_obligation`).
-pub fn report_trait_pledge_obligation_error(def_id: DefId) {
-    vir::with_vcx(|vcx| {
-        let tcx = vcx.tcx();
-        let pledges = with_proc_spec(
-            SpecQuery::GetProcKind(def_id, ty::List::identity_for_item(tcx, def_id)),
-            |spec| match &spec.pledges {
-                SpecificationItem::Inherent(pledges) | SpecificationItem::Refined(_, pledges) => {
-                    pledges.clone()
-                }
-                SpecificationItem::Empty | SpecificationItem::Inherited(_) => Vec::new(),
-            },
-        )
-        .unwrap_or_default();
-        for obligation in pledges.iter().filter_map(|pledge| pledge.lhs) {
-            vcx.emit_early_error(prusti_interface::PrustiError::unsupported(
-                format!(
-                    "expiry obligations (`assert_on_expiry`) on `{}`, a method of a trait or of a \
-                     trait impl, are not supported",
-                    tcx.def_path_str(def_id)
-                ),
-                tcx.def_span(obligation).into(),
-            ));
-        }
-    });
-}
-
 pub fn is_type_trusted(ty: ty::Ty) -> bool {
     match ty.kind() {
         prusti_rustc_interface::middle::ty::TyKind::Adt(adt_def, _) => with_type_spec(|def_spec| {

@@ -151,8 +151,9 @@ impl<'vir> MirSpecEncOutput<'vir> {
     /// The conjunction of the pledges that a call through the trait gets (see
     /// `trait_fn::stub_pledge`), over the result `ret`, the arguments before
     /// the call `args` and after the expiry `args_later`; `None` if there are
-    /// none. One with an expiry obligation is left out: a call through the
-    /// trait does not establish the obligation.
+    /// none. One with an expiry obligation is left out, as a call through the
+    /// trait does not establish the obligation, and reported as unsupported:
+    /// leaving out the obligation would let a caller that violates it verify.
     pub fn pledges_without_obligation(
         &self,
         ret: vir::LocalDeclSnap<'vir>,
@@ -168,12 +169,21 @@ impl<'vir> MirSpecEncOutput<'vir> {
             };
             let pledge_args =
                 PledgeArgs::two_state(vcx.mk_local_ex(ret), &ex(args), &ex(args_later));
-            let pledges = self
-                .pledges
-                .iter()
-                .filter(|pledge| pledge.expiry_obligation.is_none())
-                .map(|pledge| pledge.expiry_postcondition.expr(pledge_args))
-                .collect::<Vec<_>>();
+            let mut pledges = Vec::new();
+            for pledge in &self.pledges {
+                match pledge.expiry_obligation {
+                    // The message does not name the method, so that an
+                    // obligation that several impls inherit is reported once.
+                    Some(obligation) => {
+                        vcx.emit_early_error(PrustiError::unsupported(
+                            "expiry obligations (`assert_on_expiry`) on a method of a trait or \
+                             of a trait impl are not supported",
+                            obligation.span().into(),
+                        ));
+                    }
+                    None => pledges.push(pledge.expiry_postcondition.expr(pledge_args)),
+                }
+            }
             (!pledges.is_empty()).then(|| vcx.mk_conj(&pledges))
         })
     }
