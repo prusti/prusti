@@ -20,7 +20,7 @@ use crate::encoders::{
     addr::RefDataEnc,
     ty::{
         RustTyDecomposition,
-        generics::{GParams, GenericParamsEnc},
+        generics::{GArgs, GParams, GenericParamsEnc, identity_params},
         interpretation::float::FloatLitEnc,
         use_pure::{TyUsePure, TyUsePureEnc},
     },
@@ -386,14 +386,18 @@ impl TaskEncoder for ConstEnc {
                     if let Ok(val) = resolved {
                         Self::encode_const_val(deps, val, ty, context, Some(span))
                     } else if let Some(promoted) = uneval.promoted {
-                        // The promoted MIR is encoded at identity substs, so
-                        // its types live in the generic context of the body it
-                        // was promoted out of (`uneval.def`): no caller
-                        // context is needed.
+                        // The promoted MIR becomes part of the expression that
+                        // uses it, so it is encoded in the context of that
+                        // expression, in which `uneval.args` are expressed.
+                        // The synthetic arguments of a closure are left out:
+                        // the types in its body do not refer to them, and in
+                        // the closure's own context they are parameters that
+                        // `context` does not have (see `identity_params`).
+                        let param_count = identity_params(vcx.tcx(), uneval.def).len();
                         let task = MirPureEncTask {
                             encoding_depth: encoding_depth + 1,
                             def_id: uneval.def,
-                            gargs: GParams::from(uneval.def).identity_args(),
+                            gargs: GArgs::new(context, &uneval.args[..param_count]),
                             kind: PureKind::Constant(promoted),
                         };
                         let out = deps.require_dep::<MirPureEnc>(task)?;

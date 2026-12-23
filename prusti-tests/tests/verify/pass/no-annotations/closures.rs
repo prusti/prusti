@@ -43,3 +43,10 @@ fn capture_generic<T: Copy>(x: T) -> impl Fn() -> T {
 fn reveal_capture_generic() {
     let _f = capture_generic(5u32);
 }
+
+// `&None` is promoted out of the body of a closure in a generic function.
+fn promote_in_closure<T>() {
+    let _ = || {
+        let _none: &Option<T> = &None;
+    };
+}

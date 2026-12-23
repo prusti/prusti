@@ -240,6 +240,8 @@ pub enum PureKind {
         impure: bool,
     },
     Pure,
+    /// A constant that rustc promoted out of a body, encoded as part of the
+    /// expression that uses it, in the generic context of that expression.
     Constant(mir::Promoted),
     SpecBlock(mir::BasicBlock),
 }
@@ -247,7 +249,10 @@ pub enum PureKind {
 /// What the kind of a body decides about its encoding, apart from the body
 /// itself (see `PureKind::body`) and the region of it that is encoded.
 struct BodySetup {
-    /// The item whose generic parameters the body's types are expressed in.
+    /// The item whose generic parameters the body's types are expressed in,
+    /// which the spec closures of the body are encoded for. A promoted constant
+    /// has none, as rustc does not promote calls to the builtins that take
+    /// them; for it, this is the item it was promoted out of.
     context_def_id: DefId,
     impure_context: bool,
     captures: Option<IndexVec<abi::FieldIdx, FxHashSet<Modes>>>,
@@ -266,9 +271,10 @@ impl PureKind {
         // A specification is instantiated with the arguments of the
         // encoding, which differ from its own when a trait's specification
         // is encoded for an `impl` of that trait. So are the closures of a
-        // quantifier (its body and its triggers) and of a `spec_block`, which
-        // are encoded in the context of the expression they are part of. The
-        // other bodies are encoded generically, so they are taken as stored.
+        // quantifier (its body and its triggers) and of a `spec_block`, and
+        // promoted constants, which are encoded in the context of the
+        // expression they are part of. The other bodies are encoded
+        // generically, so they are taken as stored.
         match self {
             PureKind::Closure { context } | PureKind::Trigger { context } => {
                 let substs = vcx.tcx().mk_args(gargs.args());
@@ -280,7 +286,10 @@ impl PureKind {
             }
             PureKind::Pure => crate::encoders::pure_body(def_id),
             PureKind::Constant(promoted) => {
-                vcx.body_mut().get_promoted_constant_body(def_id, promoted)
+                let substs = vcx.tcx().mk_args(gargs.args());
+                let typing_env = gargs.context().typing_env();
+                vcx.body_mut()
+                    .get_promoted_constant_body(def_id, promoted, substs, typing_env)
             }
             PureKind::SpecBlock(_) => crate::encoders::impure_body(def_id)
                 .unwrap_or_else(|| panic!("no body to encode for {def_id:?}")),
