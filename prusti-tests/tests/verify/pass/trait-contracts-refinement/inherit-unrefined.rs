@@ -75,3 +75,30 @@ fn call_assoc<V: Copy>(w: &W<V>) {
     assert!(r <= 10);
     let _v = w.value();
 }
+
+// Inherited contracts with a constant that rustc promotes out of them
+// (`&None`), whose type involves `Self` or an associated type.
+pub trait TrPromoted: Sized {
+    type A;
+    #[ensures(result === &None::<Self>)]
+    fn none(&self) -> &Option<Self>;
+    #[ensures(forall(|x: &Option<Self::A>| x === &None::<Self::A> ==> x === result))]
+    fn none_assoc(&self) -> &Option<Self::A>;
+}
+
+impl<U> TrPromoted for W<U> {
+    type A = U;
+    fn none(&self) -> &Option<Self> {
+        &None
+    }
+    fn none_assoc(&self) -> &Option<U> {
+        &None
+    }
+}
+
+fn call_promoted<V>(w: &W<V>) {
+    let r = w.none();
+    assert!(matches!(r, None));
+    let r = w.none_assoc();
+    prusti_assert!(r === &None::<V>);
+}

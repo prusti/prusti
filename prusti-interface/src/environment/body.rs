@@ -78,7 +78,8 @@ impl<'tcx> PreLoadedBodies<'tcx> {
 ///
 /// Only specification and predicate bodies, and the closures of quantifiers
 /// and `spec_block`s, are instantiated this way: they are encoded in the
-/// context they are used in, at its arguments. The other bodies are encoded
+/// context they are used in, at its arguments. So are promoted constants, but
+/// their instantiated bodies are not stored. The other bodies are encoded
 /// generically, i.e. at their identity arguments, and are taken as stored:
 /// instantiating them would only normalize them, which the encoding of types
 /// already does for the types it encodes.
@@ -280,12 +281,24 @@ impl<'tcx> EnvBody<'tcx> {
         self.set_monomorphised(def_id, substs, caller_def_id, body)
     }
 
+    /// Get the MIR body of a constant promoted out of the body of `def_id`,
+    /// monomorphised with the given type substitutions. Like the closure of a
+    /// quantifier, it is encoded as part of the expression that contains it,
+    /// whose context `typing_env` belongs to.
     pub fn get_promoted_constant_body(
         &self,
         def_id: DefId,
         promoted: mir::Promoted,
+        substs: GenericArgsRef<'tcx>,
+        typing_env: TypingEnv<'tcx>,
     ) -> MirBody<'tcx> {
-        MirBody(Rc::new(self.tcx.promoted_mir(def_id)[promoted].clone()))
+        let body = self.tcx.promoted_mir(def_id)[promoted].clone();
+        let monomorphised = self.tcx.instantiate_and_normalize_erasing_regions(
+            substs,
+            typing_env,
+            ty::EarlyBinder::bind(self.tcx, body),
+        );
+        MirBody(Rc::new(monomorphised))
     }
 
     /// Ensures that the MIR body of a local spec is cached. This must be called on all specs,
