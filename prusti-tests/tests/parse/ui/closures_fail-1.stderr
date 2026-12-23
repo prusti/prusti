@@ -1,16 +1,16 @@
 error[E0283]: type annotations needed
-  --> $DIR/closures_fail-1.rs:18:10
+  --> $DIR/closures_fail-1.rs:17:10
    |
-16 |         #[requires(i >= 0)]
+15 |         #[requires(i >= 0)]
    |                      -- type must be known at this point
-17 |         #[ensures(result == i + 1)]
-18 |         |i| -> i32 { i + 1 }
+16 |         #[ensures(result == i + 1)]
+17 |         |i| -> i32 { i + 1 }
    |          ^
    |
    = note: the type must implement `std::cmp::PartialOrd<i32>`
 help: consider giving this closure parameter an explicit type
    |
-18 |         |i: /* Type */| -> i32 { i + 1 }
+17 |         |i: /* Type */| -> i32 { i + 1 }
    |           ++++++++++++
 
 error: aborting due to 1 previous error

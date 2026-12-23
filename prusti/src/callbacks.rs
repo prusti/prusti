@@ -29,8 +29,13 @@ pub struct PrustiCompilerCalls;
 #[tracing::instrument(level = "debug", skip(tcx))]
 fn mir_borrowck<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> MirBorrowck<'tcx> {
     // Like rustc's own `mir_borrowck`, skip trivial consts: they have no `mir_promoted`
-    // body to borrow-check, and no closures whose bodies Prusti would need.
-    if !tcx.is_trivial_const(def_id) {
+    // body to borrow-check, and no closures whose bodies Prusti would need. Bodies with type
+    // errors are skipped too: borrow-checking them can panic, and Prusti stops at the error.
+    let is_tainted = || {
+        let (body, _) = tcx.mir_promoted(def_id);
+        body.borrow().tainted_by_errors.is_some()
+    };
+    if !tcx.is_trivial_const(def_id) && !is_tainted() {
         // Computing the Polonius input facts can be very slow, so they are computed only where
         // the PCG may need them: not for spec functions, and not in crates that are not verified.
         let consumer_opts =
