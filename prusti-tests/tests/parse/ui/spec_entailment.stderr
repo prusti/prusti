@@ -1,0 +1,26 @@
+error: [Prusti: unsupported feature] specification entailment (`|=`) is not supported
+  --> $DIR/spec_entailment.rs:11:14
+   |
+11 | #[requires(f |= |i: i32| [ requires(i >= 5), ensures(result >= 6) ])]
+   |              ^^
+
+error: [Prusti: unsupported feature] specification entailment (`|=`) is not supported
+  --> $DIR/spec_entailment.rs:14:14
+   |
+14 | #[requires(g |= |i: i32| [ requires(true) ])]
+   |              ^^
+
+error: [Prusti: unsupported feature] specification entailment (`|=`) is not supported
+  --> $DIR/spec_entailment.rs:17:14
+   |
+17 | #[requires(f |= |i: i32| [ ensures(true) ])]
+   |              ^^
+
+error: [Prusti: unsupported feature] specification entailment (`|=`) is not supported
+  --> $DIR/spec_entailment.rs:20:14
+   |
+20 | #[requires(f |= |i: i32, j: i32| [ requires(i + j == 0), ensures(true) ])]
+   |              ^^
+
+error: aborting due to 4 previous errors
+

@@ -375,25 +375,11 @@ impl PrustiTokenStream {
                     continue;
                 }
 
-                Some(PrustiToken::SpecEnt(span, once)) => {
-                    let span = *span;
-                    let once = *once;
-                    self.tokens.pop_front();
-                    let args = self
-                        .pop_closure_args()
-                        .ok_or_else(|| error(span, "expected closure arguments"))?;
-                    let nested_closure_specs = self.pop_group_of_nested_specs(span)?;
-                    lhs = translate_spec_ent(
-                        span,
-                        once,
-                        lhs,
-                        args.split(PrustiBinaryOp::Rust(RustOp::Comma), true)
-                            .into_iter()
-                            .map(|stream| stream.parse())
-                            .collect::<Result<Vec<_>, _>>()?,
-                        nested_closure_specs,
-                    );
-                    continue;
+                Some(PrustiToken::SpecEnt(span, _)) => {
+                    return err(
+                        *span,
+                        "[Prusti: unsupported feature] specification entailment (`|=`) is not supported",
+                    )
                 }
 
                 Some(PrustiToken::CallDesc(..)) => todo!("call desc"),
@@ -697,86 +683,13 @@ enum PrustiToken {
     // TODO: add note about unops not sharing a variant, descriptions ...
     Outer(Span),
     Quantifier(Span, Quantifier),
+    #[allow(unused)]
+    // TODO: the "once" flag is not used since there is no spec entailment translation yet
     SpecEnt(Span, bool),
     #[allow(unused)]
     // TODO: the "once" flag is not used since there is no calldesc translation yet
     CallDesc(Span, bool),
     ModeMarker(Span, MarkerKind),
-}
-
-fn translate_spec_ent(
-    span: Span,
-    once: bool,
-    cl_expr: TokenStream,
-    cl_args: Vec<TokenStream>,
-    contract: Vec<NestedSpec<TokenStream>>,
-) -> TokenStream {
-    let once = if once {
-        quote_spanned! { span => true }
-    } else {
-        quote_spanned! { span => false }
-    };
-
-    // TODO: move extraction function generation into "fn_type_extractor"
-    let arg_count = cl_args.len();
-    let generics_args = (0..arg_count)
-        .map(|i| TokenTree::Ident(proc_macro2::Ident::new(&format!("GA{i}"), span)))
-        .collect::<Vec<_>>();
-    let generic_res = TokenTree::Ident(proc_macro2::Ident::new("GR", span));
-
-    let extract_args = (0..arg_count)
-        .map(|i| TokenTree::Ident(proc_macro2::Ident::new(&format!("__extract_arg{i}"), span)))
-        .collect::<Vec<_>>();
-    let extract_args_decl = extract_args
-        .iter()
-        .zip(generics_args.iter())
-        .map(|(ident, arg_type)| {
-            quote_spanned! { span =>
-                #[prusti::spec_only]
-                fn #ident<
-                    #(#generics_args),* ,
-                    #generic_res,
-                    F: FnOnce( #(#generics_args),* ) -> #generic_res
-                >(_f: &F) -> #arg_type { unreachable!() }
-            }
-        })
-        .collect::<Vec<_>>();
-
-    let preconds = contract
-        .iter()
-        .filter_map(|spec| match spec {
-            NestedSpec::Requires(stream) => Some(stream.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let postconds = contract
-        .into_iter()
-        .filter_map(|spec| match spec {
-            NestedSpec::Ensures(stream) => Some(stream),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-
-    // TODO: figure out `outer`
-
-    quote_spanned! { span => {
-        let __cl_ref = & #cl_expr;
-        #(#extract_args_decl)*
-        #[prusti::spec_only]
-        fn __extract_res<
-            #(#generics_args),* ,
-            #generic_res,
-            F: FnOnce( #(#generics_args),* ) -> #generic_res
-        >(_f: &F) -> #generic_res { unreachable!() }
-        #( let #cl_args = #extract_args(__cl_ref); )*
-        let result = __extract_res(__cl_ref);
-        specification_entailment(
-            #once,
-            __cl_ref,
-            ( #( #[prusti::spec_only] || -> bool { ((#preconds): bool) }, )* ),
-            ( #( #[prusti::spec_only] || -> bool { ((#postconds): bool) }, )* ),
-        )
-    } }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
